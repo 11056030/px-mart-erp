@@ -1,4 +1,4 @@
-import { readDb, writeDb } from "@/lib/db";
+import { readDb, writeDb, type ErpDatabase } from "@/lib/db";
 import { makeId, nowTimestamp, roundMoney, todayDate } from "@/lib/formatters";
 import { createAccountsPayableInDb, getDefaultOpenPeriodId, insertBalancedJournalEntryInDb } from "@/services/finance.service";
 import type {
@@ -64,7 +64,45 @@ export async function createSupplier(input: {
   return sup;
 }
 
+type PurchaseInput = Pick<PurchaseOrder, "supplier_id" | "store_id" | "employee_id"> & { product_id: string; ordered_qty: number; unit_cost: number };
+
+function validatePurchase(db: ErpDatabase, input: PurchaseInput) {
+  if (!Number.isSafeInteger(input.ordered_qty) || input.ordered_qty <= 0 || !Number.isFinite(input.unit_cost) || roundMoney(input.unit_cost) <= 0) throw new Error("請輸入正整數數量及有效單價");
+  if (!db.products.some(p => p.id === input.product_id && p.is_active)) throw new Error("找不到販售中商品");
+  if (!db.suppliers.some(p => p.id === input.supplier_id)) throw new Error("找不到供應商");
+  if (!db.employees.some(e => e.id === input.employee_id && e.store_id === input.store_id)) throw new Error("找不到門市操作員");
+}
+
+function addPurchase(db: ErpDatabase, input: PurchaseInput, status: PurchaseOrder["order_status"]): PurchaseOrder {
+  const {supplier_id, store_id, employee_id, product_id, ordered_qty} = input;
+  const unit_cost = roundMoney(input.unit_cost);
+  const total_amount = roundMoney(ordered_qty * unit_cost);
+  const id = makeId("PO");
+  const po: PurchaseOrder = { id, supplier_id, store_id, employee_id, order_date: todayDate(), expected_delivery_date: todayDate(), total_amount, order_status: status };
+  db.purchase_orders.unshift(po);
+  db.purchase_order_items.push({ id: `${id}-1`, purchase_order_id: id, product_id, ordered_qty, unit_cost, subtotal_amount: total_amount });
+  return po;
+}
+
+export async function submitPurchase(input: PurchaseInput) {
+  const db = await readDb();
+  validatePurchase(db, input);
+  const po = addPurchase(db, input, "SUBMITTED");
+  await writeDb(db);
+  return po;
+}
+
+export async function approvePurchase(id: string) {
+  const db = await readDb();
+  const po = db.purchase_orders.find(p => p.id === id && p.order_status === "SUBMITTED");
+  if (!po) throw new Error("找不到待核准採購單");
+  po.order_status = "APPROVED";
+  await writeDb(db);
+  return po;
+}
+
 export async function createPurchaseAndReceive(input: {
+  purchase_order_id?: string;
   supplier_id: string;
   store_id: string;
   employee_id: string;
@@ -77,40 +115,23 @@ export async function createPurchaseAndReceive(input: {
   rejection_reason: string | null;
 }): Promise<{ po: PurchaseOrder; receiving: ReceivingRecord }> {
   const db = await readDb();
-  if (input.ordered_qty <= 0 || input.unit_cost <= 0) {
-    throw new Error("訂購數量與進貨成本必須大於 0");
-  }
-  if (input.accepted_qty + input.rejected_qty !== input.ordered_qty) {
-    throw new Error("驗收數量不變式違規：received_qty 必須等於 accepted_qty + rejected_qty");
-  }
-  if (input.rejected_qty > 0 && !input.rejection_reason?.trim()) {
-    throw new Error("有退貨數量時，必須填寫拒收原因 (rejection_reason)");
-  }
-
-  const poId = makeId("PO");
-  const poiId = `${poId}-1`;
-  const totalAmount = roundMoney(input.ordered_qty * input.unit_cost);
+  const existing = input.purchase_order_id ? db.purchase_orders.find(p => p.id === input.purchase_order_id) : undefined;
+  if (input.purchase_order_id && (!existing || existing.store_id !== input.store_id || !["APPROVED", "PARTIALLY_RECEIVED"].includes(existing.order_status))) throw new Error("採購單尚未核准或已結案");
+  const item = existing && db.purchase_order_items.find(i => i.purchase_order_id === existing.id);
+  if (existing && (!item || db.purchase_order_items.filter(i => i.purchase_order_id === existing.id).length !== 1)) throw new Error("請選擇單一商品採購單");
+  if (existing && item) input = { ...input, supplier_id: existing.supplier_id, product_id: item.product_id, unit_cost: item.unit_cost };
+  validatePurchase(db, input);
+  if (![input.accepted_qty, input.rejected_qty].every(n => Number.isSafeInteger(n) && n >= 0) || input.accepted_qty + input.rejected_qty !== input.ordered_qty) throw new Error("到貨數必須等於允收數加退貨數");
+  if (input.rejected_qty > 0 && !input.rejection_reason?.trim()) throw new Error("請填寫拒收原因");
   const dStr = todayDate();
-
-  const po: PurchaseOrder = {
-    id: poId,
-    supplier_id: input.supplier_id,
-    store_id: input.store_id,
-    employee_id: input.employee_id,
-    order_date: dStr,
-    expected_delivery_date: dStr,
-    total_amount: totalAmount,
-    order_status: "RECEIVED",
-  };
-  db.purchase_orders.unshift(po);
-  db.purchase_order_items.push({
-    id: poiId,
-    purchase_order_id: poId,
-    product_id: input.product_id,
-    ordered_qty: input.ordered_qty,
-    unit_cost: roundMoney(input.unit_cost),
-    subtotal_amount: totalAmount,
-  });
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.expiry_date) || input.expiry_date < dStr || !Number.isFinite(Date.parse(input.expiry_date)) || new Date(input.expiry_date).toISOString().slice(0, 10) !== input.expiry_date) throw new Error("請輸入有效且未過期的批號效期");
+  const po = existing ?? addPurchase(db, input, "APPROVED");
+  const poId = po.id;
+  const poiId = item?.id ?? `${po.id}-1`;
+  const totalReceived = db.receiving_records.filter(r => r.purchase_order_item_id === poiId).reduce((n,r) => n + r.received_qty, 0) + input.ordered_qty;
+  const ordered = item?.ordered_qty ?? input.ordered_qty;
+  if (totalReceived > ordered) throw new Error("累計到貨量超過訂購數量");
+  po.order_status = totalReceived === ordered ? "RECEIVED" : "PARTIALLY_RECEIVED";
 
   const batchId = makeId("BATCH");
   db.product_batches.unshift({
@@ -178,12 +199,14 @@ export async function replenishToSalesFloor(input: {
   replenishment_qty: number;
 }): Promise<ReplenishmentRecord> {
   const db = await readDb();
-  if (input.replenishment_qty <= 0) throw new Error("補貨數量必須大於 0");
+  if (!Number.isSafeInteger(input.replenishment_qty) || input.replenishment_qty <= 0) throw new Error("補貨數量必須大於 0");
 
   const whInv = db.inventory.find(
     (x) => x.id === input.warehouse_inventory_id && x.store_id === input.store_id && x.storage_location === "WAREHOUSE"
   );
   if (!whInv) throw new Error("找不到倉庫來源庫存 (WAREHOUSE)");
+  const batch = db.product_batches.find(b => b.id === whInv.batch_id);
+  if (!batch || (batch.expiry_date && batch.expiry_date < todayDate())) throw new Error("此批號已過期或不存在");
   if (whInv.quantity < input.replenishment_qty) {
     throw new Error(`倉庫庫存不足：目前僅剩 ${whInv.quantity}`);
   }
@@ -224,6 +247,7 @@ export async function replenishToSalesFloor(input: {
 }
 
 export async function createAndApproveStockCount(input: {
+  submit_only?: boolean;
   store_id: string;
   employee_id: string;
   approved_by: string;
@@ -232,13 +256,14 @@ export async function createAndApproveStockCount(input: {
   difference_reason: string | null;
 }): Promise<StockCount> {
   const db = await readDb();
-  if (input.actual_qty < 0) throw new Error("實際盤點數量不可為負數");
+  if (!Number.isSafeInteger(input.actual_qty) || input.actual_qty < 0) throw new Error("實際盤點數量不可為負數");
 
   const inv = db.inventory.find((x) => x.id === input.inventory_id && x.store_id === input.store_id);
   if (!inv) throw new Error(`找不到門市庫存 ${input.inventory_id}`);
 
   const bookQty = inv.quantity;
   const diffQty = input.actual_qty - bookQty;
+  if (diffQty && !input.difference_reason?.trim()) throw new Error("請填寫盤點差異原因");
   const scId = makeId("SC");
 
   const stockCount: StockCount = {
@@ -246,9 +271,9 @@ export async function createAndApproveStockCount(input: {
     store_id: input.store_id,
     employee_id: input.employee_id,
     count_date: todayDate(),
-    count_status: "APPROVED",
-    approved_by: input.approved_by,
-    approved_at: nowTimestamp(),
+    count_status: "PENDING_APPROVAL",
+    approved_by: null,
+    approved_at: null,
   };
   db.stock_counts.unshift(stockCount);
 
@@ -262,7 +287,34 @@ export async function createAndApproveStockCount(input: {
     difference_reason: (input.difference_reason ?? null) as unknown as number | null,
   });
 
-  inv.quantity = input.actual_qty;
+  if (!input.submit_only) applyCountApproval(db, stockCount, input.approved_by);
+  await writeDb(db);
+  return stockCount;
+}
+
+export async function approveStockCount(id: string, approvedBy: string) {
+  const db = await readDb();
+  const count = db.stock_counts.find(c => c.id === id);
+  if (!count) throw new Error("找不到盤點單");
+  applyCountApproval(db, count, approvedBy);
+  await writeDb(db);
+  return count;
+}
+
+function applyCountApproval(db: ErpDatabase, count: StockCount, approvedBy: string) {
+  if (count.count_status !== "PENDING_APPROVAL") throw new Error("盤點單不在待覆核狀態");
+  if (!db.employees.some(e => e.id === approvedBy && e.store_id === count.store_id && e.skills?.includes("盤點核准"))) throw new Error("此操作員無盤點覆核資格");
+  const items = db.stock_count_items.filter(i => i.stock_count_id === count.id);
+  if (items.length !== 1) throw new Error("請選擇單一項目的盤點單");
+  const item = items[0];
+  const inv = db.inventory.find(i => i.id === item.inventory_id && i.store_id === count.store_id);
+  if (!inv || inv.quantity !== item.book_qty) throw new Error("盤點期間庫存已異動，請重新盤點");
+  const diffQty = item.difference_qty;
+  const scId = count.id;
+  count.count_status = "APPROVED";
+  count.approved_by = approvedBy;
+  count.approved_at = nowTimestamp();
+  inv.quantity = item.actual_qty;
   inv.updated_at = nowTimestamp();
 
   if (diffQty !== 0) {
@@ -275,11 +327,11 @@ export async function createAndApproveStockCount(input: {
     insertBalancedJournalEntryInDb(db, {
       voucher_date: todayDate(),
       accounting_period_id: getDefaultOpenPeriodId(db),
-      store_id: input.store_id,
+      store_id: count.store_id,
       source_type: "STOCK_COUNT",
       source_id: scId,
       description: `門市庫存盤點 ${isLoss ? "盤損" : "盤盈"} 調整 (${scId})`,
-      created_by: input.approved_by,
+      created_by: approvedBy,
       posting_status: "POSTED",
       lines: isLoss
         ? [
@@ -293,6 +345,4 @@ export async function createAndApproveStockCount(input: {
     });
   }
 
-  await writeDb(db);
-  return stockCount;
 }
