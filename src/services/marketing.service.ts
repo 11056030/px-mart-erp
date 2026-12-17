@@ -1,15 +1,30 @@
 import { readDb, writeDb } from "@/lib/db";
 import { makeId, nowTimestamp, roundMoney, todayDate } from "@/lib/formatters";
-import { getDefaultOpenPeriodId, insertBalancedJournalEntryInDb, recordSalesPaymentInDb } from "@/services/finance.service";
+import {
+  getDefaultOpenPeriodId,
+  insertBalancedJournalEntryInDb,
+  recordSalesPaymentInDb,
+} from "@/services/finance.service";
 import type {
   Promotion,
   PromotionPromoType,
+  ReplenishmentRecord,
   SalesOrder,
   SalesOrderChannel,
   SalesOrderItem,
   SalesPaymentPaymentMethod,
   ScrapRecord,
 } from "@/types/erp";
+
+function parseTaggedBatches(targetCondition: string | null): string[] {
+  if (!targetCondition) return [];
+  const match = targetCondition.match(/BATCHES:([^;]+)/);
+  if (!match || !match[1]) return [];
+  return match[1]
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
 
 export async function createPromotion(input: {
   name: string;
@@ -44,11 +59,164 @@ export async function togglePromotionActive(id: string): Promise<Promotion> {
   return promo;
 }
 
+/**
+ * 全聯「惜食光」一鍵貼標（更新 PROMO-XSG-60 / PROMO-XSG-80 的 target_condition 批號清單）
+ */
+export async function applyXsgNearExpiryTags(input: {
+  batch_ids: string[];
+  discount_rate: 0.6 | 0.8;
+}): Promise<Promotion> {
+  const db = await readDb();
+  if (!input.batch_ids.length) {
+    throw new Error("請選擇至少一個即期生鮮批號套用惜食光標籤");
+  }
+
+  const targetId = input.discount_rate === 0.6 ? "PROMO-XSG-60" : "PROMO-XSG-80";
+  const otherId = input.discount_rate === 0.6 ? "PROMO-XSG-80" : "PROMO-XSG-60";
+  const prefix =
+    input.discount_rate === 0.6 ? "NEAR_EXPIRY_LTE_8H" : "NEAR_EXPIRY_8_TO_24H";
+
+  let promo = db.promotions.find((p) => p.id === targetId);
+  if (!promo) {
+    promo = {
+      id: targetId,
+      name:
+        input.discount_rate === 0.6
+          ? "惜食光6折（當日16:00後即期品）"
+          : "惜食光8折（24小時內即期品）",
+      promo_type: "DISCOUNT_RATE",
+      discount_value: input.discount_rate,
+      target_condition: `${prefix};BATCHES:`,
+      start_date: "2026-12-01 00:00:00",
+      end_date: "2026-12-31 23:59:59",
+      is_active: true,
+    };
+    db.promotions.unshift(promo);
+  }
+
+  const merged = new Set(parseTaggedBatches(promo.target_condition));
+  for (const bid of input.batch_ids) merged.add(bid);
+  promo.target_condition = `${prefix};BATCHES:${Array.from(merged).join(",")}`;
+  promo.is_active = true;
+
+  const otherPromo = db.promotions.find((p) => p.id === otherId);
+  if (otherPromo) {
+    const remaining = parseTaggedBatches(otherPromo.target_condition).filter(
+      (b) => !input.batch_ids.includes(b)
+    );
+    const otherPrefix =
+      otherId === "PROMO-XSG-60" ? "NEAR_EXPIRY_LTE_8H" : "NEAR_EXPIRY_8_TO_24H";
+    otherPromo.target_condition =
+      remaining.length > 0
+        ? `${otherPrefix};BATCHES:${remaining.join(",")}`
+        : otherPromo.target_condition;
+  }
+
+  await writeDb(db);
+  return promo;
+}
+
+/**
+ * 門市向總倉申請要貨與上架（依 FEFO / FIFO 先到期先出原則自動跨批號配量）
+ */
+export async function requestFefoReplenishment(input: {
+  store_id: string;
+  product_id: string;
+  requested_qty: number;
+  employee_id: string;
+  reference_date?: string;
+}): Promise<ReplenishmentRecord[]> {
+  const db = await readDb();
+  const reqQty = Math.floor(Number(input.requested_qty));
+  if (reqQty <= 0) throw new Error("申請調撥數量必須大於 0");
+
+  const refDate = (input.reference_date || todayDate()).slice(0, 10);
+  const prodBatchMap = new Map(
+    db.product_batches
+      .filter((b) => b.product_id === input.product_id)
+      .map((b) => [b.id, b])
+  );
+
+  // Filter WAREHOUSE inventory with quantity > 0 and NOT expired, sorted by earliest expiry_date (FEFO)
+  const candidates = db.inventory
+    .filter(
+      (inv) =>
+        inv.store_id === input.store_id &&
+        inv.storage_location === "WAREHOUSE" &&
+        inv.quantity > 0 &&
+        prodBatchMap.has(inv.batch_id)
+    )
+    .map((inv) => ({ inv, batch: prodBatchMap.get(inv.batch_id)! }))
+    .filter(({ batch }) => !batch.expiry_date || batch.expiry_date >= refDate)
+    .sort((a, b) =>
+      (a.batch.expiry_date ?? "9999-12-31").localeCompare(
+        b.batch.expiry_date ?? "9999-12-31"
+      )
+    );
+
+  const totalAvail = candidates.reduce((s, c) => s + c.inv.quantity, 0);
+  if (totalAvail < reqQty) {
+    throw new Error(
+      `門市倉庫未過期可調撥庫存不足（申請 ${reqQty}，倉庫可用 ${totalAvail}）`
+    );
+  }
+
+  let remaining = reqQty;
+  const ts = nowTimestamp();
+  const created: ReplenishmentRecord[] = [];
+
+  // TODO [Cross-Module -> Production]: 實際部署時呼叫生產模組補貨 API，依 FEFO 扣減 WAREHOUSE 並累加 SALES_FLOOR
+  for (const { inv: whInv, batch } of candidates) {
+    if (remaining <= 0) break;
+    const alloc = Math.min(whInv.quantity, remaining);
+    whInv.quantity -= alloc;
+    whInv.updated_at = ts;
+
+    const sfInv = db.inventory.find(
+      (i) =>
+        i.store_id === input.store_id &&
+        i.batch_id === batch.id &&
+        i.storage_location === "SALES_FLOOR"
+    );
+    if (sfInv) {
+      sfInv.quantity += alloc;
+      sfInv.updated_at = ts;
+    } else {
+      db.inventory.unshift({
+        id: makeId("INV"),
+        store_id: input.store_id,
+        batch_id: batch.id,
+        storage_location: "SALES_FLOOR",
+        quantity: alloc,
+        updated_at: ts,
+      });
+    }
+
+    const rep: ReplenishmentRecord = {
+      id: makeId("REP"),
+      store_id: input.store_id,
+      batch_id: batch.id,
+      employee_id: input.employee_id,
+      source_location: "WAREHOUSE",
+      destination_location: "SALES_FLOOR",
+      replenishment_qty: alloc,
+      replenished_at: ts,
+    };
+    db.replenishment_records.unshift(rep);
+    created.push(rep);
+    remaining -= alloc;
+  }
+
+  await writeDb(db);
+  return created;
+}
+
 export async function checkoutSalesOrder(input: {
   store_id: string;
   channel: SalesOrderChannel;
   member_id: string | null;
   payment_method: SalesPaymentPaymentMethod;
+  reference_date?: string;
   items: Array<{
     inventory_id: string;
     quantity: number;
@@ -59,15 +227,9 @@ export async function checkoutSalesOrder(input: {
   if (input.items.length === 0) throw new Error("結帳購物車不可為空");
 
   const orderId = makeId("ORD");
-  const today = todayDate();
+  const refDate = (input.reference_date || todayDate()).slice(0, 10);
   let subtotalAmount = 0;
   let finalAmount = 0;
-  let pointsMultiplier = 1;
-
-  if (input.member_id) {
-    const activePtsPromo = db.promotions.find((p) => p.is_active && p.promo_type === "POINTS_MULTIPLIER");
-    if (activePtsPromo) pointsMultiplier = activePtsPromo.discount_value;
-  }
 
   const orderItems: SalesOrderItem[] = [];
 
@@ -75,36 +237,72 @@ export async function checkoutSalesOrder(input: {
     const reqItem = input.items[i];
     if (reqItem.quantity <= 0) throw new Error("購買數量必須大於 0");
 
-    const inv = db.inventory.find((x) => x.id === reqItem.inventory_id && x.store_id === input.store_id);
+    const inv = db.inventory.find(
+      (x) => x.id === reqItem.inventory_id && x.store_id === input.store_id
+    );
     if (!inv) throw new Error(`找不到門市庫存 ${reqItem.inventory_id}`);
     if (inv.quantity < reqItem.quantity) {
-      throw new Error(`庫存不足：目前僅剩 ${inv.quantity}，不可超賣（禁止負庫存）`);
+      throw new Error(
+        `庫存不足：目前僅剩 ${inv.quantity}，不可超賣（禁止負庫存）`
+      );
     }
 
     const batch = db.product_batches.find((b) => b.id === inv.batch_id);
     if (!batch) throw new Error(`找不到批號 ${inv.batch_id}`);
 
-    if (batch.expiry_date && batch.expiry_date < today) {
-      throw new Error(`批號 ${batch.batch_number} 已於 ${batch.expiry_date} 過期！POS 禁止結帳，請改走商品報廢單 (scrap_records)`);
+    if (batch.expiry_date && batch.expiry_date < refDate) {
+      throw new Error(
+        `批號 ${batch.batch_number} 已於 ${batch.expiry_date} 過期！POS 禁止結帳，請改走商品報廢單 (scrap_records)`
+      );
     }
 
     const product = db.products.find((p) => p.id === batch.product_id);
     if (!product) throw new Error(`找不到商品 ${batch.product_id}`);
 
-    let unitPrice = product.selling_price;
+    const lineOrig = roundMoney(product.selling_price * reqItem.quantity);
+    let lineDiscount = 0;
     let appliedPromoId = reqItem.applied_promo_id;
 
     if (appliedPromoId) {
-      const promo = db.promotions.find((p) => p.id === appliedPromoId && p.is_active);
-      if (promo && (promo.promo_type === "DISCOUNT_RATE" || promo.promo_type === "BOGO")) {
-        unitPrice = roundMoney(product.selling_price * promo.discount_value);
+      const promo = db.promotions.find(
+        (p) => p.id === appliedPromoId && p.is_active
+      );
+      if (promo) {
+        const cond = promo.target_condition ?? "";
+        if (promo.promo_type === "BOGO" && reqItem.quantity >= 2) {
+          lineDiscount = roundMoney(
+            Math.floor(reqItem.quantity / 2) * product.selling_price
+          );
+        } else if (
+          promo.promo_type === "DISCOUNT_RATE" &&
+          cond.includes("SECOND_ITEM_50_OFF") &&
+          reqItem.quantity >= 2
+        ) {
+          lineDiscount = roundMoney(
+            Math.floor(reqItem.quantity / 2) *
+              product.selling_price *
+              (1 - promo.discount_value)
+          );
+        } else if (promo.promo_type === "DISCOUNT_RATE") {
+          const discUnit = roundMoney(
+            product.selling_price * promo.discount_value
+          );
+          lineDiscount = roundMoney(
+            lineOrig - roundMoney(discUnit * reqItem.quantity)
+          );
+        } else if (promo.promo_type === "BOGO") {
+          // Single item with BOGO promo selected does not earn free item yet
+          appliedPromoId = null;
+        } else {
+          appliedPromoId = null;
+        }
       } else {
         appliedPromoId = null;
       }
     }
 
-    const lineOrig = roundMoney(product.selling_price * reqItem.quantity);
-    const lineFinal = roundMoney(unitPrice * reqItem.quantity);
+    const lineFinal = roundMoney(lineOrig - lineDiscount);
+    const unitPrice = roundMoney(lineFinal / reqItem.quantity);
     subtotalAmount = roundMoney(subtotalAmount + lineOrig);
     finalAmount = roundMoney(finalAmount + lineFinal);
 
@@ -124,7 +322,24 @@ export async function checkoutSalesOrder(input: {
   }
 
   const discountAmount = roundMoney(subtotalAmount - finalAmount);
-  const earnedPoints = input.member_id ? Math.floor(finalAmount / 100) * 3 * pointsMultiplier : 0;
+
+  // Welfare points calculation (respecting MIN_SPEND if specified in target_condition)
+  let pointsMultiplier = 1;
+  if (input.member_id && finalAmount >= 100) {
+    const ptsPromos = db.promotions
+      .filter((p) => p.is_active && p.promo_type === "POINTS_MULTIPLIER")
+      .filter((p) => {
+        const match = (p.target_condition ?? "").match(/MIN_SPEND:(\d+)/);
+        const minSpend = match ? Number(match[1]) : 0;
+        return finalAmount >= minSpend;
+      })
+      .sort((a, b) => b.discount_value - a.discount_value);
+    if (ptsPromos[0]) pointsMultiplier = ptsPromos[0].discount_value;
+  }
+
+  const earnedPoints = input.member_id
+    ? Math.floor(finalAmount / 100) * 3 * pointsMultiplier
+    : 0;
 
   const order: SalesOrder = {
     id: orderId,
@@ -142,6 +357,7 @@ export async function checkoutSalesOrder(input: {
   db.sales_order_items.push(...orderItems);
 
   // TODO [Cross-Module -> Finance]: 建立 sales_payments 與 SALES 傳票
+  // TODO [Cross-Module -> HR]: 非同步推送門市時段單量 (store_id, created_at) 供 work_schedules 尖峰排班參考
   recordSalesPaymentInDb(db, {
     order_id: order.id,
     store_id: order.store_id,
@@ -163,7 +379,9 @@ export async function createScrapRecord(input: {
   const db = await readDb();
   if (input.scrap_qty <= 0) throw new Error("報廢數量必須大於 0");
 
-  const inv = db.inventory.find((x) => x.id === input.inventory_id && x.store_id === input.store_id);
+  const inv = db.inventory.find(
+    (x) => x.id === input.inventory_id && x.store_id === input.store_id
+  );
   if (!inv) throw new Error(`找不到門市庫存 ${input.inventory_id}`);
   if (inv.quantity < input.scrap_qty) {
     throw new Error(`庫存不足：現有 ${inv.quantity}，不可大於庫存報廢`);
@@ -200,8 +418,18 @@ export async function createScrapRecord(input: {
     created_by: "EMP-002",
     posting_status: "POSTED",
     lines: [
-      { account_id: "COA-5120", debit_amount: costLoss, credit_amount: 0, line_description: `存貨報廢損失 (${input.scrap_qty} × 進價${batch.unit_cost})` },
-      { account_id: "COA-1140", debit_amount: 0, credit_amount: costLoss, line_description: "沖減生鮮存貨成本" },
+      {
+        account_id: "COA-5120",
+        debit_amount: costLoss,
+        credit_amount: 0,
+        line_description: `存貨報廢損失 (${input.scrap_qty} × 進價${batch.unit_cost})`,
+      },
+      {
+        account_id: "COA-1140",
+        debit_amount: 0,
+        credit_amount: costLoss,
+        line_description: "沖減生鮮存貨成本",
+      },
     ],
   });
 

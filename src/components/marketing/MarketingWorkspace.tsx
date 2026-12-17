@@ -1,31 +1,164 @@
 "use client";
 
 import Image from "next/image";
+import Link from "next/link";
 import { useMemo, useState } from "react";
 import { useErpData } from "@/hooks/useErpData";
-import { formatNtd, getProductImage, getStoreLabel, labelZh, roundMoney } from "@/lib/formatters";
+import {
+  formatNtd,
+  getProductImage,
+  getStoreLabel,
+  labelZh,
+  roundMoney,
+} from "@/lib/formatters";
 import { NoticeBanner } from "@/components/layout/NoticeBanner";
+import type {
+  Inventory,
+  Product,
+  ProductBatch,
+  Promotion,
+  PromotionPromoType,
+} from "@/types/erp";
+
+type MarketingTab = "replenishment" | "promotions" | "pos" | "finance";
+type NearExpiryTier = "EXPIRED" | "XSG_60" | "XSG_80" | "NORMAL";
+
+interface CartLine {
+  inventory_id: string;
+  product_id: string;
+  batch_id: string;
+  quantity: number;
+}
+
+const CLOCK_PRESETS = [
+  {
+    label: "12/13 10:00 早班",
+    sublabel: "當日品剩 13h（8 折區間）",
+    iso: "2026-12-13T10:00:00",
+  },
+  {
+    label: "12/13 16:30 惜食光尖峰",
+    sublabel: "當日品 ≤ 8h（6 折）/ 次日品 8~24h（8 折）",
+    iso: "2026-12-13T16:30:00",
+  },
+  {
+    label: "12/15 16:30 次批檢核",
+    sublabel: "模擬 12/15 麵包 ≤ 8h（6 折）與前批過期",
+    iso: "2026-12-15T16:30:00",
+  },
+];
+
+function computeRemainingHours(
+  expiryDate: string | null,
+  referenceIso: string
+): number {
+  if (!expiryDate) return 9999;
+  const refDate = new Date(referenceIso);
+  const refDay = referenceIso.slice(0, 10);
+  const [y, m, d] = expiryDate.split("-").map(Number);
+  const [ry, rm, rd] = refDay.split("-").map(Number);
+  const dayDiff = Math.round(
+    (Date.UTC(y, m - 1, d) - Date.UTC(ry, rm - 1, rd)) / 86400000
+  );
+  const cutoff = new Date(
+    dayDiff === 1 ? `${expiryDate}T12:00:00` : `${expiryDate}T23:00:00`
+  );
+  return Math.round(((cutoff.getTime() - refDate.getTime()) / 3600000) * 10) / 10;
+}
+
+function classifyNearExpiry(
+  hours: number,
+  product: Product
+): NearExpiryTier {
+  if (hours <= 0) return "EXPIRED";
+  const isFresh =
+    product.storage_type === "CHILLED" || product.shelf_life_days <= 7;
+  if (!isFresh) return "NORMAL";
+  if (hours <= 8) return "XSG_60";
+  if (hours <= 24) return "XSG_80";
+  return "NORMAL";
+}
+
+function parseTaggedBatches(cond: string | null): string[] {
+  if (!cond) return [];
+  const m = cond.match(/BATCHES:([^;]+)/);
+  return m && m[1]
+    ? m[1]
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : [];
+}
+
+function findXsgPromoForBatch(
+  batchId: string,
+  tier: NearExpiryTier,
+  promotions: Promotion[]
+): Promotion | null {
+  if (tier === "EXPIRED") return null;
+  const activeXsg = promotions.filter(
+    (p) =>
+      p.is_active &&
+      p.promo_type === "DISCOUNT_RATE" &&
+      (p.id === "PROMO-XSG-60" || p.id === "PROMO-XSG-80")
+  );
+  // 1. Explicit batch tag via one-click tagging
+  const explicitlyTagged = activeXsg
+    .filter((p) => parseTaggedBatches(p.target_condition).includes(batchId))
+    .sort((a, b) => a.discount_value - b.discount_value);
+  if (explicitlyTagged[0]) return explicitlyTagged[0];
+
+  // 2. Auto-match default seed rule if no BATCHES: filter set yet
+  if (tier === "XSG_60") {
+    const p60 = activeXsg.find(
+      (p) => p.id === "PROMO-XSG-60" && !(p.target_condition ?? "").includes("BATCHES:")
+    );
+    if (p60) return p60;
+  }
+  if (tier === "XSG_80") {
+    const p80 = activeXsg.find(
+      (p) => p.id === "PROMO-XSG-80" && !(p.target_condition ?? "").includes("BATCHES:")
+    );
+    if (p80) return p80;
+  }
+  return null;
+}
 
 export function MarketingWorkspace() {
   const { snapshot, loading, busy, notice, clearNotice, mutate } = useErpData();
 
+  const [activeTab, setActiveTab] = useState<MarketingTab>("promotions");
   const [storeId, setStoreId] = useState("STORE-TPE-001");
-  const [channel, setChannel] = useState<"POS_STORE" | "PX_GO_DELIVERY">("POS_STORE");
-  const [memberId, setMemberId] = useState("MEM-880123");
-  const [paymentMethod, setPaymentMethod] = useState<"CASH" | "CREDIT_CARD" | "PX_PAY" | "E_PAYMENT">("PX_PAY");
-  const [selectedInvId, setSelectedInvId] = useState("");
-  const [qty, setQty] = useState(1);
-  const [selectedPromoId, setSelectedPromoId] = useState("PROMO-XSG-60");
+  const [clockIso, setClockIso] = useState(CLOCK_PRESETS[1].iso);
 
-  // Scrap form state
+  // Tab 01: FEFO Replenishment
+  const [repProductId, setRepProductId] = useState("PROD-MK-002");
+  const [repQty, setRepQty] = useState(10);
+  const [repEmpId, setRepEmpId] = useState("EMP-003");
+
+  // Tab 02: Member Promotions Creator
+  const [promoTemplate, setPromoTemplate] = useState<
+    "POINTS" | "BOGO" | "SECOND_50"
+  >("POINTS");
+  const [promoName, setPromoName] = useState(
+    "會員滿額贈點：單筆滿 NT$200 福利點數 3 倍送"
+  );
+  const [promoMinSpend, setPromoMinSpend] = useState(200);
+  const [promoMultiplier, setPromoMultiplier] = useState(3);
+  const [promoProductId, setPromoProductId] = useState("PROD-FZ-005");
+
+  // Tab 03: POS / PX Go Multi-Item Cart & Scrap
+  const [channel, setChannel] = useState<"POS_STORE" | "PX_GO_DELIVERY">(
+    "POS_STORE"
+  );
+  const [memberId, setMemberId] = useState("MEM-880123");
+  const [paymentMethod, setPaymentMethod] = useState<
+    "CASH" | "CREDIT_CARD" | "PX_PAY" | "E_PAYMENT"
+  >("PX_PAY");
+  const [cart, setCart] = useState<CartLine[]>([]);
   const [scrapInvId, setScrapInvId] = useState("");
   const [scrapQty, setScrapQty] = useState(1);
   const [scrapReason, setScrapReason] = useState("過期報廢（冷藏鮮度到期）");
-
-  // New Promo state
-  const [promoName, setPromoName] = useState("生鮮週末滿百 85 折");
-  const [promoType, setPromoType] = useState<"DISCOUNT_RATE" | "BOGO" | "POINTS_MULTIPLIER">("DISCOUNT_RATE");
-  const [promoValue, setPromoValue] = useState(0.85);
 
   const products = snapshot?.tables.products ?? [];
   const batches = snapshot?.tables.product_batches ?? [];
@@ -34,69 +167,396 @@ export function MarketingWorkspace() {
   const orders = snapshot?.tables.sales_orders ?? [];
   const orderItems = snapshot?.tables.sales_order_items ?? [];
   const scraps = snapshot?.tables.scrap_records ?? [];
+  const employees = snapshot?.tables.employees ?? [];
+  const replenishments = snapshot?.tables.replenishment_records ?? [];
+  const journalEntries = snapshot?.tables.journal_entries ?? [];
+  const journalLines = snapshot?.tables.journal_entry_lines ?? [];
+  const coaList = snapshot?.tables.chart_of_accounts ?? [];
 
-  const salesFloorOptions = useMemo(() => {
+  const productMap = useMemo(
+    () => new Map(products.map((p) => [p.id, p])),
+    [products]
+  );
+  const batchMap = useMemo(
+    () => new Map(batches.map((b) => [b.id, b])),
+    [batches]
+  );
+  const coaMap = useMemo(
+    () => new Map(coaList.map((c) => [c.id, c])),
+    [coaList]
+  );
+
+  // Enriched store inventory (both WAREHOUSE & SALES_FLOOR)
+  const enrichedInventory = useMemo(() => {
     return inventory
-      .filter((i) => i.store_id === storeId && i.storage_location === "SALES_FLOOR" && i.quantity > 0)
+      .filter((inv) => inv.store_id === storeId && inv.quantity > 0)
       .map((inv) => {
-        const batch = batches.find((b) => b.id === inv.batch_id);
-        const prod = products.find((p) => p.id === batch?.product_id);
-        return { inv, batch, prod };
+        const batch = batchMap.get(inv.batch_id);
+        const prod = batch ? productMap.get(batch.product_id) : undefined;
+        if (!batch || !prod) return null;
+        const remainingHours = computeRemainingHours(batch.expiry_date, clockIso);
+        const tier = classifyNearExpiry(remainingHours, prod);
+        const xsgPromo = findXsgPromoForBatch(batch.id, tier, promotions);
+        const effectivePrice = xsgPromo
+          ? roundMoney(prod.selling_price * xsgPromo.discount_value)
+          : prod.selling_price;
+        return {
+          inv,
+          batch,
+          prod,
+          remainingHours,
+          tier,
+          xsgPromo,
+          effectivePrice,
+        };
       })
-      .filter((x) => x.batch && x.prod);
-  }, [inventory, batches, products, storeId]);
+      .filter(
+        (
+          x
+        ): x is {
+          inv: Inventory;
+          batch: ProductBatch;
+          prod: Product;
+          remainingHours: number;
+          tier: NearExpiryTier;
+          xsgPromo: Promotion | null;
+          effectivePrice: number;
+        } => x !== null
+      )
+      .sort((a, b) => a.remainingHours - b.remainingHours);
+  }, [inventory, storeId, batchMap, productMap, clockIso, promotions]);
 
-  const activeInvOption =
-    salesFloorOptions.find((x) => x.inv.id === selectedInvId) ?? salesFloorOptions[0];
+  const salesFloorStock = useMemo(
+    () =>
+      enrichedInventory.filter((x) => x.inv.storage_location === "SALES_FLOOR"),
+    [enrichedInventory]
+  );
+  const warehouseStock = useMemo(
+    () =>
+      enrichedInventory.filter((x) => x.inv.storage_location === "WAREHOUSE"),
+    [enrichedInventory]
+  );
 
-  const allStoreInvOptions = useMemo(() => {
-    return inventory
-      .filter((i) => i.store_id === storeId && i.quantity > 0)
-      .map((inv) => {
-        const batch = batches.find((b) => b.id === inv.batch_id);
-        const prod = products.find((p) => p.id === batch?.product_id);
-        return { inv, batch, prod };
+  // Tab 01 FEFO allocation preview
+  const fefoPlan = useMemo(() => {
+    const refDate = clockIso.slice(0, 10);
+    const eligible = warehouseStock
+      .filter((x) => x.prod.id === repProductId)
+      .filter((x) => !x.batch.expiry_date || x.batch.expiry_date >= refDate)
+      .sort((a, b) =>
+        (a.batch.expiry_date ?? "9999-12-31").localeCompare(
+          b.batch.expiry_date ?? "9999-12-31"
+        )
+      );
+    const totalAvailable = eligible.reduce((s, x) => s + x.inv.quantity, 0);
+    let rem = Math.max(0, Math.floor(repQty));
+    const steps: Array<{
+      batch: ProductBatch;
+      available: number;
+      allocated: number;
+    }> = [];
+    for (const x of eligible) {
+      if (rem <= 0) break;
+      const alloc = Math.min(x.inv.quantity, rem);
+      steps.push({ batch: x.batch, available: x.inv.quantity, allocated: alloc });
+      rem -= alloc;
+    }
+    return { steps, totalAvailable, unfulfilled: rem };
+  }, [warehouseStock, repProductId, repQty, clockIso]);
+
+  // Tab 02 Near-expiry batches
+  const monitoredNearExpiry = useMemo(
+    () =>
+      salesFloorStock.filter(
+        (x) =>
+          x.tier === "XSG_60" || x.tier === "XSG_80" || x.tier === "EXPIRED"
+      ),
+    [salesFloorStock]
+  );
+  const xsg60List = monitoredNearExpiry.filter((x) => x.tier === "XSG_60");
+  const xsg80List = monitoredNearExpiry.filter((x) => x.tier === "XSG_80");
+  const expiredList = monitoredNearExpiry.filter((x) => x.tier === "EXPIRED");
+
+  // Tab 03 Multi-item cart calculation
+  const cartSummary = useMemo(() => {
+    const activePromos = promotions.filter((p) => p.is_active);
+    let subtotal = 0;
+    let totalDiscount = 0;
+    let hasExpired = false;
+
+    const lines = cart
+      .map((item) => {
+        const stockRow = salesFloorStock.find(
+          (s) => s.inv.id === item.inventory_id
+        );
+        if (!stockRow) return null;
+        if (stockRow.tier === "EXPIRED") hasExpired = true;
+
+        const orig = roundMoney(stockRow.prod.selling_price * item.quantity);
+        const cands: Array<{ id: string; name: string; disc: number }> = [];
+
+        if (stockRow.xsgPromo && stockRow.tier !== "EXPIRED") {
+          const discUnit = roundMoney(
+            stockRow.prod.selling_price * stockRow.xsgPromo.discount_value
+          );
+          const disc = roundMoney(orig - roundMoney(discUnit * item.quantity));
+          if (disc > 0) {
+            cands.push({
+              id: stockRow.xsgPromo.id,
+              name: stockRow.xsgPromo.name,
+              disc,
+            });
+          }
+        }
+
+        for (const p of activePromos) {
+          const cond = p.target_condition ?? "";
+          if (!cond.includes(`PRODUCT:${stockRow.prod.id}`)) continue;
+          if (p.promo_type === "BOGO" && item.quantity >= 2) {
+            const disc = roundMoney(
+              Math.floor(item.quantity / 2) * stockRow.prod.selling_price
+            );
+            if (disc > 0) cands.push({ id: p.id, name: p.name, disc });
+          } else if (
+            p.promo_type === "DISCOUNT_RATE" &&
+            cond.includes("SECOND_ITEM_50_OFF") &&
+            item.quantity >= 2
+          ) {
+            const disc = roundMoney(
+              Math.floor(item.quantity / 2) *
+                stockRow.prod.selling_price *
+                (1 - p.discount_value)
+            );
+            if (disc > 0) cands.push({ id: p.id, name: p.name, disc });
+          }
+        }
+
+        cands.sort((a, b) => b.disc - a.disc);
+        const best = cands[0] ?? null;
+        const disc = best ? best.disc : 0;
+        const lineFinal = roundMoney(orig - disc);
+        subtotal = roundMoney(subtotal + orig);
+        totalDiscount = roundMoney(totalDiscount + disc);
+
+        return {
+          ...item,
+          stockRow,
+          orig,
+          disc,
+          lineFinal,
+          unitPrice: roundMoney(lineFinal / item.quantity),
+          appliedPromoId: best?.id ?? null,
+          appliedPromoName: best?.name ?? null,
+        };
       })
-      .filter((x) => x.batch && x.prod);
-  }, [inventory, batches, products, storeId]);
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    const finalAmount = roundMoney(subtotal - totalDiscount);
+    let pointsMultiplier = 1;
+    if (memberId.trim() && finalAmount >= 100) {
+      const mp = activePromos
+        .filter((p) => p.promo_type === "POINTS_MULTIPLIER")
+        .filter((p) => {
+          const m = (p.target_condition ?? "").match(/MIN_SPEND:(\d+)/);
+          return finalAmount >= (m ? Number(m[1]) : 0);
+        })
+        .sort((a, b) => b.discount_value - a.discount_value)[0];
+      if (mp) pointsMultiplier = mp.discount_value;
+    }
+    const earnedPoints = memberId.trim()
+      ? Math.round(Math.floor(finalAmount / 100) * 3 * pointsMultiplier)
+      : 0;
+
+    return {
+      lines,
+      subtotal,
+      totalDiscount,
+      finalAmount,
+      earnedPoints,
+      pointsMultiplier,
+      hasExpired,
+    };
+  }, [cart, salesFloorStock, promotions, memberId]);
 
   const activeScrapOption =
-    allStoreInvOptions.find((x) => x.inv.id === scrapInvId) ?? allStoreInvOptions[0];
+    enrichedInventory.find((x) => x.inv.id === scrapInvId) ??
+    enrichedInventory.find((x) => x.tier === "EXPIRED") ??
+    enrichedInventory[0];
 
-  const previewUnitPrice = useMemo(() => {
-    if (!activeInvOption?.prod) return 0;
-    const promo = promotions.find((p) => p.id === selectedPromoId && p.is_active);
-    if (promo && promo.promo_type === "DISCOUNT_RATE") {
-      return roundMoney(activeInvOption.prod.selling_price * promo.discount_value);
-    }
-    return activeInvOption.prod.selling_price;
-  }, [activeInvOption, promotions, selectedPromoId]);
+  // Tab 04 Finance Linkage Summary
+  const financeSummary = useMemo(() => {
+    const storeOrders = orders.filter((o) => o.store_id === storeId);
+    const storeScraps = scraps.filter((s) => s.store_id === storeId);
+    const grossSales = roundMoney(
+      storeOrders.reduce((s, o) => s + o.subtotal_amount, 0)
+    );
+    const totalDiscount = roundMoney(
+      storeOrders.reduce((s, o) => s + o.discount_amount, 0)
+    );
+    const netSales = roundMoney(
+      storeOrders.reduce((s, o) => s + o.final_amount, 0)
+    );
+    const totalScrapLoss = roundMoney(
+      storeScraps.reduce((s, r) => s + r.cost_loss, 0)
+    );
+    const totalScrapQty = storeScraps.reduce((s, r) => s + r.scrap_qty, 0);
+    const marketingEntries = journalEntries.filter(
+      (j) =>
+        (j.source_type === "SALES" || j.source_type === "SCRAP") &&
+        (!j.store_id || j.store_id === storeId)
+    );
+    return {
+      orderCount: storeOrders.length,
+      posCount: storeOrders.filter((o) => o.channel === "POS_STORE").length,
+      pxGoCount: storeOrders.filter((o) => o.channel === "PX_GO_DELIVERY")
+        .length,
+      grossSales,
+      totalDiscount,
+      netSales,
+      totalScrapLoss,
+      totalScrapQty,
+      marketingEntries,
+    };
+  }, [orders, scraps, journalEntries, storeId]);
 
-  async function handleCheckout(e: React.FormEvent) {
+  // Handlers
+  function addToCart(row: (typeof salesFloorStock)[number]) {
+    if (row.tier === "EXPIRED") return;
+    setCart((prev) => {
+      const idx = prev.findIndex((c) => c.inventory_id === row.inv.id);
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = {
+          ...next[idx],
+          quantity: Math.min(row.inv.quantity, next[idx].quantity + 1),
+        };
+        return next;
+      }
+      return [
+        ...prev,
+        {
+          inventory_id: row.inv.id,
+          product_id: row.prod.id,
+          batch_id: row.batch.id,
+          quantity: 1,
+        },
+      ];
+    });
+  }
+
+  function updateCartQty(invId: string, nextQty: number, maxQty: number) {
+    setCart((prev) => {
+      if (nextQty <= 0) return prev.filter((c) => c.inventory_id !== invId);
+      return prev.map((c) =>
+        c.inventory_id === invId
+          ? { ...c, quantity: Math.min(maxQty, nextQty) }
+          : c
+      );
+    });
+  }
+
+  async function handleFefoReplenish(e: React.FormEvent) {
     e.preventDefault();
-    if (!activeInvOption) return;
+    if (fefoPlan.steps.length === 0 || fefoPlan.unfulfilled > 0) return;
     await mutate("/api/marketing", {
+      action: "fefo_replenish",
+      payload: {
+        store_id: storeId,
+        product_id: repProductId,
+        requested_qty: Number(repQty),
+        employee_id: repEmpId,
+        reference_date: clockIso.slice(0, 10),
+      },
+    });
+  }
+
+  async function handleApplyXsgAll() {
+    if (xsg60List.length > 0) {
+      await mutate("/api/marketing", {
+        action: "apply_xsg_tags",
+        payload: {
+          batch_ids: xsg60List.map((x) => x.batch.id),
+          discount_rate: 0.6,
+        },
+      });
+    }
+    if (xsg80List.length > 0) {
+      await mutate("/api/marketing", {
+        action: "apply_xsg_tags",
+        payload: {
+          batch_ids: xsg80List.map((x) => x.batch.id),
+          discount_rate: 0.8,
+        },
+      });
+    }
+  }
+
+  function switchPromoTemplate(tpl: "POINTS" | "BOGO" | "SECOND_50") {
+    setPromoTemplate(tpl);
+    const p = productMap.get(promoProductId) ?? products[0];
+    if (tpl === "POINTS") {
+      setPromoName(
+        `會員滿額贈點：單筆滿 NT$${promoMinSpend} 福利點數 ${promoMultiplier} 倍送`
+      );
+    } else if (tpl === "BOGO" && p) {
+      setPromoName(`會員專享：${p.name} 買一送一`);
+    } else if (p) {
+      setPromoName(`限時促銷：${p.name} 第二件五折`);
+    }
+  }
+
+  async function handleCreatePromo(e: React.FormEvent) {
+    e.preventDefault();
+    if (!promoName.trim()) return;
+    let promo_type: PromotionPromoType = "POINTS_MULTIPLIER";
+    let discount_value = Number(promoMultiplier);
+    let target_condition = `MIN_SPEND:${promoMinSpend};MEMBER_ONLY:true`;
+    if (promoTemplate === "BOGO") {
+      promo_type = "BOGO";
+      discount_value = 0.5;
+      target_condition = `PRODUCT:${promoProductId};RULE:BOGO`;
+    } else if (promoTemplate === "SECOND_50") {
+      promo_type = "DISCOUNT_RATE";
+      discount_value = 0.5;
+      target_condition = `PRODUCT:${promoProductId};RULE:SECOND_ITEM_50_OFF`;
+    }
+    await mutate("/api/marketing", {
+      action: "create_promo",
+      payload: {
+        name: promoName.trim(),
+        promo_type,
+        discount_value,
+        target_condition,
+        start_date: "2026-12-01 00:00:00",
+        end_date: "2026-12-31 23:59:59",
+      },
+    });
+  }
+
+  async function handleCheckout() {
+    if (cartSummary.lines.length === 0 || cartSummary.hasExpired) return;
+    const ok = await mutate("/api/marketing", {
       action: "checkout",
       payload: {
         store_id: storeId,
         channel,
         member_id: memberId.trim() || null,
         payment_method: paymentMethod,
-        items: [
-          {
-            inventory_id: activeInvOption.inv.id,
-            quantity: Number(qty),
-            applied_promo_id: selectedPromoId || null,
-          },
-        ],
+        reference_date: clockIso.slice(0, 10),
+        items: cartSummary.lines.map((l) => ({
+          inventory_id: l.inventory_id,
+          quantity: l.quantity,
+          applied_promo_id: l.appliedPromoId,
+        })),
       },
     });
+    if (ok) setCart([]);
   }
 
   async function handleScrap(e: React.FormEvent) {
     e.preventDefault();
     if (!activeScrapOption) return;
-    await mutate("/api/marketing", {
+    const ok = await mutate("/api/marketing", {
       action: "scrap",
       payload: {
         store_id: storeId,
@@ -105,384 +565,1258 @@ export function MarketingWorkspace() {
         reason: scrapReason,
       },
     });
+    if (ok) {
+      setScrapQty(1);
+      setCart((prev) =>
+        prev.filter((c) => c.inventory_id !== activeScrapOption.inv.id)
+      );
+    }
+  }
+
+  function handleExportFinanceJson() {
+    const payload = {
+      exported_at: new Date().toISOString(),
+      store_id: storeId,
+      daily_summary: {
+        gross_sales_subtotal: financeSummary.grossSales,
+        total_discount_amount: financeSummary.totalDiscount,
+        net_sales_final_amount: financeSummary.netSales,
+        total_scrap_qty: financeSummary.totalScrapQty,
+        total_scrap_cost_loss: financeSummary.totalScrapLoss,
+      },
+      journal_entries: financeSummary.marketingEntries,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: "application/json",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `px-mart-marketing-finance-${storeId}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
   }
 
   return (
     <div className="mx-auto max-w-[1440px] px-4 py-8 sm:px-[4.2%]">
       <NoticeBanner notice={notice} onClose={clearNotice} />
 
-      <div className="mb-7 rounded-2xl border-[1.5px] border-px-ink bg-px-yellow p-6 shadow-brutal">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+      {/* Hero Banner */}
+      <div className="mb-6 rounded-2xl border-[1.5px] border-px-ink bg-px-yellow p-6 shadow-brutal">
+        <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <span className="px-section-label font-bold text-px-ink/80">
-              SALES & MARKETING OPERATIONS
+              SALES & MARKETING OPERATIONS · 模組 2
             </span>
             <h1 className="mt-1 text-2xl font-bold tracking-tight sm:text-3xl">
-              銷售與行銷作業中心（POS / 小時達 · 惜食光 · 商品報廢）
+              銷售與行銷管理中心（FEFO 調撥・惜食光促銷・POS／小時達・財務分錄）
             </h1>
             <p className="mt-1.5 text-sm text-neutral-800">
-              結帳自動扣減賣場庫存並同步建立收款與入帳傳票；生鮮報廢依批號進貨成本認列損失。
+              對齊官方 29 表 Schema：FEFO 先到期先出補貨、≤ 24 小時惜食光一鍵 6/8 折、多促銷 POS／小時達結帳、進價報廢與財務借貸平衡傳票連動。
             </p>
           </div>
-          <div className="flex gap-2">
-            <span className="rounded-full border border-px-ink bg-white px-3 py-1 text-xs font-bold">
-              累積營業額 {formatNtd(snapshot?.kpis.total_sales_revenue ?? 0)}
-            </span>
-            <span className="rounded-full border border-px-ink bg-white px-3 py-1 text-xs font-bold text-px-red">
-              報廢成本 {formatNtd(snapshot?.kpis.total_scrap_loss ?? 0)}
-            </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="選擇門市"
+              value={storeId}
+              onChange={(e) => {
+                setStoreId(e.target.value);
+                setCart([]);
+              }}
+              className="rounded-lg border-[1.5px] border-px-ink bg-white px-3 py-1.5 text-xs font-bold"
+            >
+              <option value="STORE-TPE-001">
+                {getStoreLabel("STORE-TPE-001")}
+              </option>
+              <option value="STORE-TPE-002">
+                {getStoreLabel("STORE-TPE-002")}
+              </option>
+            </select>
+            <select
+              aria-label="門市模擬時鐘"
+              value={clockIso}
+              onChange={(e) => setClockIso(e.target.value)}
+              className="rounded-lg border-[1.5px] border-px-ink bg-white px-3 py-1.5 text-xs font-bold"
+            >
+              {CLOCK_PRESETS.map((c) => (
+                <option key={c.iso} value={c.iso}>
+                  時鐘：{c.label}（{c.sublabel}）
+                </option>
+              ))}
+            </select>
           </div>
+        </div>
+
+        {/* 4-Tab Module Navigation */}
+        <div className="mt-5 flex flex-wrap gap-2">
+          {(
+            [
+              { id: "replenishment", label: "01 門市調撥與上架（FEFO）" },
+              {
+                id: "promotions",
+                label: `02 惜食光與促銷引擎 ★（${xsg60List.length + xsg80List.length} 批即期）`,
+              },
+              {
+                id: "pos",
+                label: `03 POS / 小時達結帳與報廢（車內 ${cart.reduce((s, c) => s + c.quantity, 0)}）`,
+              },
+              { id: "finance", label: "04 財務會計分錄連動" },
+            ] as const
+          ).map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setActiveTab(t.id)}
+              className={`rounded-xl border-[1.5px] border-px-ink px-4 py-2 text-xs font-bold transition-all ${
+                activeTab === t.id
+                  ? "bg-px-navy text-white shadow-[2px_2px_0_#111]"
+                  : "bg-white text-px-ink hover:bg-px-paper"
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
         </div>
       </div>
 
-      <div className="grid gap-6 lg:grid-cols-2">
-        {/* POS / PX Go Checkout */}
-        <section className="px-card p-6">
-          <div className="px-section-label text-px-navy font-bold">01 / POS & PX GO CHECKOUT</div>
-          <h2 className="mt-1 text-xl font-bold">門市 POS / 小時達結帳台</h2>
+      {/* ================================================================= */}
+      {/* TAB 01: FEFO Replenishment                                         */}
+      {/* ================================================================= */}
+      {activeTab === "replenishment" && (
+        <div className="grid gap-6 lg:grid-cols-12">
+          <section className="px-card p-6 lg:col-span-5">
+            <div className="px-section-label font-bold text-px-navy">
+              01 / FEFO REPLENISHMENT
+            </div>
+            <h2 className="mt-1 text-xl font-bold">
+              門市向總倉申請要貨與上架（先到期先出）
+            </h2>
+            <p className="mt-1 text-xs text-neutral-600">
+              自動依 product_batches.expiry_date 由近至遠拆批調出，嚴禁調撥已過期批號，同步寫入 replenishment_records 與更新庫存。
+            </p>
 
-          <form onSubmit={handleCheckout} className="mt-4 space-y-4">
-            <div className="grid gap-3 sm:grid-cols-2">
+            <form onSubmit={handleFefoReplenish} className="mt-4 space-y-4">
               <div>
-                <label className="mb-1 block text-xs font-bold">結帳門市</label>
-                <select value={storeId} onChange={(e) => setStoreId(e.target.value)} className="px-input">
-                  <option value="STORE-TPE-001">{getStoreLabel("STORE-TPE-001")}</option>
-                  <option value="STORE-TPE-002">{getStoreLabel("STORE-TPE-002")}</option>
-                </select>
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-bold">結帳通路</label>
+                <label className="mb-1 block text-xs font-bold">
+                  申請要貨商品
+                </label>
                 <select
-                  value={channel}
-                  onChange={(e) => setChannel(e.target.value as "POS_STORE" | "PX_GO_DELIVERY")}
+                  value={repProductId}
+                  onChange={(e) => setRepProductId(e.target.value)}
                   className="px-input"
                 >
-                  <option value="POS_STORE">實體門市收銀 POS</option>
-                  <option value="PX_GO_DELIVERY">全聯小時達外送</option>
+                  {products.map((p) => {
+                    const wh = warehouseStock
+                      .filter((w) => w.prod.id === p.id)
+                      .reduce((s, w) => s + w.inv.quantity, 0);
+                    const sf = salesFloorStock
+                      .filter((w) => w.prod.id === p.id)
+                      .reduce((s, w) => s + w.inv.quantity, 0);
+                    return (
+                      <option key={p.id} value={p.id}>
+                        {p.name}（倉庫 {wh} / 賣場 {sf} {p.unit}）
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
-            </div>
 
-            <div>
-              <label className="mb-1 block text-xs font-bold">賣場商品與批號</label>
-              <select
-                value={activeInvOption?.inv.id ?? ""}
-                onChange={(e) => setSelectedInvId(e.target.value)}
-                className="px-input"
-              >
-                {salesFloorOptions.map(({ inv, batch, prod }) => (
-                  <option key={inv.id} value={inv.id}>
-                    {prod!.name} · 批號 {batch!.batch_number} · 效期 {batch!.expiry_date} · 餘 {inv.quantity} {prod!.unit}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {activeInvOption?.prod && activeInvOption.batch && (
-              <div className="flex items-center gap-3 rounded-xl border border-px-ink/30 bg-px-paper/60 p-3">
-                <Image
-                  src={getProductImage(activeInvOption.prod.id)}
-                  alt={activeInvOption.prod.name}
-                  width={56}
-                  height={56}
-                  className="h-14 w-14 rounded-lg border border-px-ink object-cover"
-                />
-                <div className="text-xs">
-                  <div className="font-bold text-sm">{activeInvOption.prod.name}</div>
-                  <div className="text-neutral-600">
-                    原價 {formatNtd(activeInvOption.prod.selling_price)} · 折後單價{" "}
-                    <strong className="text-px-navy">{formatNtd(previewUnitPrice)}</strong>
-                  </div>
-                  <div className="font-mono text-[11px] text-neutral-500">
-                    批號效期：{activeInvOption.batch.expiry_date} · 賣場庫存：{activeInvOption.inv.quantity} {activeInvOption.prod.unit}
-                  </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-bold">
+                    調撥上架數量（可用上限 {fefoPlan.totalAvailable}）
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={Math.max(1, fefoPlan.totalAvailable)}
+                    value={repQty}
+                    onChange={(e) =>
+                      setRepQty(Math.max(1, Number(e.target.value) || 1))
+                    }
+                    className="px-input"
+                  />
                 </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold">
+                    執行補貨員工
+                  </label>
+                  <select
+                    value={repEmpId}
+                    onChange={(e) => setRepEmpId(e.target.value)}
+                    className="px-input"
+                  >
+                    {employees
+                      .filter((e) => e.store_id === storeId)
+                      .map((emp) => (
+                        <option key={emp.id} value={emp.id}>
+                          {emp.name}（{emp.department}）
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={
+                  busy ||
+                  loading ||
+                  fefoPlan.steps.length === 0 ||
+                  fefoPlan.unfulfilled > 0
+                }
+                className="px-btn px-btn-navy w-full"
+              >
+                確認依 FEFO 原則調撥上架 ↗︎
+              </button>
+            </form>
+          </section>
+
+          <section className="px-card p-6 lg:col-span-7">
+            <h3 className="text-lg font-bold">
+              即時 FEFO 自動配批預覽（WAREHOUSE → SALES_FLOOR）
+            </h3>
+            {fefoPlan.steps.length === 0 ? (
+              <div className="mt-4 rounded-xl border border-dashed border-px-ink/40 bg-px-paper/60 p-6 text-center text-xs text-neutral-600">
+                該商品於目前門市倉庫無可用未過期批號（可至「生產模組」驗收進貨，或選擇倉庫有庫存之商品如光泉全脂鮮乳）。
+              </div>
+            ) : (
+              <div className="mt-4 space-y-2.5">
+                {fefoPlan.steps.map((s, idx) => (
+                  <div
+                    key={s.batch.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-px-ink/30 bg-px-ice/50 px-4 py-3 text-xs"
+                  >
+                    <div className="flex items-center gap-3">
+                      <span className="flex h-6 w-6 items-center justify-center rounded-full bg-px-navy font-bold text-white">
+                        {idx + 1}
+                      </span>
+                      <div>
+                        <div className="font-mono font-bold">{s.batch.id}</div>
+                        <div className="text-neutral-600">
+                          有效期限：<strong>{s.batch.expiry_date}</strong> · 批號{" "}
+                          {s.batch.batch_number}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="text-right font-mono">
+                      <div className="font-bold text-px-navy">
+                        本次調撥 +{s.allocated}
+                      </div>
+                      <div className="text-neutral-500">
+                        倉庫 {s.available} → {s.available - s.allocated}
+                      </div>
+                    </div>
+                  </div>
+                ))}
               </div>
             )}
 
-            <div className="grid gap-3 sm:grid-cols-3">
-              <div>
-                <label className="mb-1 block text-xs font-bold">購買數量</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={activeInvOption?.inv.quantity ?? 10}
-                  value={qty}
-                  onChange={(e) => setQty(Number(e.target.value))}
-                  className="px-input"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-bold">套用促銷活動</label>
-                <select
-                  value={selectedPromoId}
-                  onChange={(e) => setSelectedPromoId(e.target.value)}
-                  className="px-input"
-                >
-                  <option value="">原價結帳</option>
-                  {promotions
-                    .filter((p) => p.is_active && p.promo_type !== "POINTS_MULTIPLIER")
-                    .map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                </select>
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-bold">付款方式</label>
-                <select
-                  value={paymentMethod}
-                  onChange={(e) =>
-                    setPaymentMethod(e.target.value as "CASH" | "CREDIT_CARD" | "PX_PAY" | "E_PAYMENT")
-                  }
-                  className="px-input"
-                >
-                  <option value="PX_PAY">PX Pay</option>
-                  <option value="CASH">現金</option>
-                  <option value="CREDIT_CARD">信用卡</option>
-                  <option value="E_PAYMENT">全支付／電子支付</option>
-                </select>
+            <div className="mt-6 border-t border-px-ink/20 pt-4">
+              <h4 className="mb-2 text-xs font-bold uppercase tracking-wider text-neutral-600">
+                近期門市補貨紀錄（replenishment_records）
+              </h4>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-px-ink/30 bg-px-paper">
+                    <tr>
+                      <th className="px-3 py-2">單號</th>
+                      <th className="px-3 py-2">商品／批號</th>
+                      <th className="px-3 py-2 text-right">數量</th>
+                      <th className="px-3 py-2">時間</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-neutral-200">
+                    {replenishments.slice(0, 6).map((r) => {
+                      const b = batchMap.get(r.batch_id);
+                      const p = b ? productMap.get(b.product_id) : undefined;
+                      return (
+                        <tr key={r.id}>
+                          <td className="px-3 py-2 font-mono">{r.id}</td>
+                          <td className="px-3 py-2">
+                            <span className="font-bold">
+                              {p?.name ?? r.batch_id}
+                            </span>{" "}
+                            <span className="font-mono text-neutral-500">
+                              ({r.batch_id})
+                            </span>
+                          </td>
+                          <td className="px-3 py-2 text-right font-bold text-px-navy">
+                            +{r.replenishment_qty}
+                          </td>
+                          <td className="px-3 py-2 font-mono text-neutral-500">
+                            {r.replenished_at.slice(5, 16)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
               </div>
             </div>
+          </section>
+        </div>
+      )}
 
-            <div>
-              <label className="mb-1 block text-xs font-bold">福利卡會員編號（未報會員則不累點）</label>
-              <input
-                type="text"
-                value={memberId}
-                onChange={(e) => setMemberId(e.target.value)}
-                placeholder="例如 MEM-880123"
-                className="px-input"
-              />
-            </div>
-
-            <div className="flex items-center justify-between rounded-xl border border-px-ink bg-px-ice px-4 py-3 text-sm">
-              <span>應收總金額（含惜食光試算）</span>
-              <span className="text-lg font-bold text-px-navy">
-                {formatNtd(roundMoney(previewUnitPrice * qty))}
-              </span>
-            </div>
-
-            <button type="submit" disabled={busy || loading || !activeInvOption} className="px-btn px-btn-navy w-full">
-              確認結帳並入帳 ↗︎
-            </button>
-          </form>
-        </section>
-
-        {/* Fresh Scrap Form */}
-        <section className="px-card p-6">
-          <div className="px-section-label text-px-red font-bold">02 / SCRAP & LOSS CONTROL</div>
-          <h2 className="mt-1 text-xl font-bold">生鮮／即期品報廢單</h2>
-          <p className="mt-1 text-xs text-neutral-600">
-            報廢成本損失統一依批號進貨單價計算，並同步扣減門市現有庫存。
-          </p>
-
-          <form onSubmit={handleScrap} className="mt-4 space-y-4">
-            <div>
-              <label className="mb-1 block text-xs font-bold">選擇報廢門市庫存批號</label>
-              <select
-                value={activeScrapOption?.inv.id ?? ""}
-                onChange={(e) => setScrapInvId(e.target.value)}
-                className="px-input"
-              >
-                {allStoreInvOptions.map(({ inv, batch, prod }) => (
-                  <option key={inv.id} value={inv.id}>
-                    [{labelZh(inv.storage_location)}] {prod!.name} · 批號 {batch!.batch_number} · 進價 NT${batch!.unit_cost} · 餘 {inv.quantity}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="grid gap-3 sm:grid-cols-2">
+      {/* ================================================================= */}
+      {/* TAB 02: 惜食光 & Member Promotions Engine (Highlight)             */}
+      {/* ================================================================= */}
+      {activeTab === "promotions" && (
+        <div className="space-y-6">
+          <section className="px-card overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-4 border-b-[1.5px] border-px-ink bg-px-paper px-6 py-4">
               <div>
-                <label className="mb-1 block text-xs font-bold">報廢數量</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={activeScrapOption?.inv.quantity ?? 10}
-                  value={scrapQty}
-                  onChange={(e) => setScrapQty(Number(e.target.value))}
-                  className="px-input"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-bold">預估成本損失</label>
-                <div className="px-input bg-px-blush font-bold text-px-red">
-                  {formatNtd(roundMoney((activeScrapOption?.batch?.unit_cost ?? 0) * scrapQty))}
+                <div className="px-section-label font-bold text-px-red">
+                  ★ CORE HIGHLIGHT / 全聯惜食光自動化引擎
                 </div>
+                <h2 className="mt-1 text-xl font-bold">
+                  距離到期 ≤ 24 小時生鮮自動偵測與一鍵貼標（6 折 / 8 折）
+                </h2>
+                <p className="mt-0.5 text-xs text-neutral-600">
+                  ≤ 8 小時建議 6 折（0.6）、8~24 小時建議 8 折（0.8）；已過期批號紅燈鎖定並一鍵引導轉開報廢單。
+                </p>
               </div>
+              <button
+                type="button"
+                disabled={busy || xsg60List.length + xsg80List.length === 0}
+                onClick={handleApplyXsgAll}
+                className="px-btn px-btn-navy"
+              >
+                一鍵全部套用惜食光標籤（{xsg60List.length + xsg80List.length} 批）↗︎
+              </button>
             </div>
 
-            <div>
-              <label className="mb-1 block text-xs font-bold">報廢原因</label>
-              <input
-                type="text"
-                value={scrapReason}
-                onChange={(e) => setScrapReason(e.target.value)}
-                className="px-input"
-              />
+            <div className="p-6">
+              {monitoredNearExpiry.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-px-ink/40 bg-px-paper/50 p-6 text-center text-xs text-neutral-600">
+                  目前時段賣場內無 24 小時內即期生鮮（請由頁首切換「門市模擬時鐘」測試不同時段）。
+                </div>
+              ) : (
+                <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+                  {monitoredNearExpiry.map((item) => {
+                    const isExp = item.tier === "EXPIRED";
+                    const is60 = item.xsgPromo?.id === "PROMO-XSG-60";
+                    const is80 = item.xsgPromo?.id === "PROMO-XSG-80";
+                    return (
+                      <div
+                        key={item.inv.id}
+                        className={`flex flex-col justify-between rounded-xl border-[1.5px] border-px-ink p-4 ${
+                          isExp
+                            ? "bg-px-blush/60"
+                            : is60 || is80
+                              ? "bg-px-yellow/25"
+                              : "bg-white"
+                        }`}
+                      >
+                        <div>
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-center gap-2.5">
+                              <Image
+                                src={getProductImage(item.prod.id)}
+                                alt={item.prod.name}
+                                width={44}
+                                height={44}
+                                className="h-11 w-11 rounded-lg border border-px-ink object-cover"
+                              />
+                              <div>
+                                <div className="text-sm font-bold">
+                                  {item.prod.name}
+                                </div>
+                                <div className="font-mono text-[11px] text-neutral-600">
+                                  {item.batch.id} · 效期 {item.batch.expiry_date}
+                                </div>
+                              </div>
+                            </div>
+                            <span
+                              className={`shrink-0 rounded-full border border-px-ink px-2 py-0.5 text-[11px] font-bold ${
+                                isExp
+                                  ? "bg-px-red text-white"
+                                  : "bg-px-yellow text-px-ink"
+                              }`}
+                            >
+                              {isExp ? "已過期" : `剩 ${item.remainingHours}h`}
+                            </span>
+                          </div>
+
+                          {/* ESL Electronic Shelf Label */}
+                          <div className="mt-3 flex items-center justify-between rounded-lg border border-px-ink bg-neutral-900 px-3 py-2 text-white">
+                            <div>
+                              <div className="text-[10px] text-neutral-400">
+                                電子價籤 ESL
+                              </div>
+                              <div className="text-xs font-bold">
+                                {isExp
+                                  ? "禁止結帳・請下架報廢"
+                                  : is60
+                                    ? "★ 惜食光 6 折已貼標"
+                                    : is80
+                                      ? "★ 惜食光 8 折已貼標"
+                                      : "原價販售中"}
+                              </div>
+                            </div>
+                            <div className="text-right font-mono">
+                              {item.xsgPromo && !isExp ? (
+                                <>
+                                  <div className="text-[10px] text-neutral-400 line-through">
+                                    {formatNtd(item.prod.selling_price)}
+                                  </div>
+                                  <div className="text-base font-bold text-px-yellow">
+                                    {formatNtd(item.effectivePrice)}
+                                  </div>
+                                </>
+                              ) : (
+                                <div className="text-base font-bold">
+                                  {formatNtd(item.prod.selling_price)}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="mt-2 flex justify-between text-xs text-neutral-600">
+                            <span>
+                              賣場庫存：
+                              <strong>
+                                {item.inv.quantity} {item.prod.unit}
+                              </strong>
+                            </span>
+                            <span>批次進價 NT${item.batch.unit_cost}</span>
+                          </div>
+                        </div>
+
+                        <div className="mt-3 pt-3 border-t border-px-ink/15">
+                          {isExp ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setScrapInvId(item.inv.id);
+                                setScrapQty(item.inv.quantity);
+                                setScrapReason("過期報廢（惜食光偵測逾效期）");
+                                setActiveTab("pos");
+                              }}
+                              className="w-full rounded-lg border border-px-ink bg-px-red py-1.5 text-xs font-bold text-white"
+                            >
+                              一鍵轉開「商品報廢單」→
+                            </button>
+                          ) : (
+                            <div className="grid grid-cols-2 gap-2">
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() =>
+                                  mutate("/api/marketing", {
+                                    action: "apply_xsg_tags",
+                                    payload: {
+                                      batch_ids: [item.batch.id],
+                                      discount_rate: 0.6,
+                                    },
+                                  })
+                                }
+                                className={`rounded-lg border border-px-ink py-1.5 text-xs font-bold ${
+                                  is60
+                                    ? "bg-px-navy text-white"
+                                    : "bg-white hover:bg-px-paper"
+                                }`}
+                              >
+                                {is60
+                                  ? "✓ 已貼 6 折"
+                                  : `6 折 ($${roundMoney(item.prod.selling_price * 0.6)})`}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() =>
+                                  mutate("/api/marketing", {
+                                    action: "apply_xsg_tags",
+                                    payload: {
+                                      batch_ids: [item.batch.id],
+                                      discount_rate: 0.8,
+                                    },
+                                  })
+                                }
+                                className={`rounded-lg border border-px-ink py-1.5 text-xs font-bold ${
+                                  is80
+                                    ? "bg-px-navy text-white"
+                                    : "bg-white hover:bg-px-paper"
+                                }`}
+                              >
+                                {is80
+                                  ? "✓ 已貼 8 折"
+                                  : `8 折 ($${roundMoney(item.prod.selling_price * 0.8)})`}
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
+          </section>
 
-            <button type="submit" disabled={busy || loading || !activeScrapOption} className="px-btn px-btn-dark w-full">
-              提交報廢單並認列損失 ↗︎
-            </button>
-          </form>
-
-          {/* Active Promotions */}
-          <div className="mt-6 border-t-[1.5px] border-px-ink/20 pt-5">
-            <h3 className="text-sm font-bold">促銷活動管理</h3>
-            <div className="mt-2.5 space-y-2">
-              {promotions.map((promo) => (
-                <div
-                  key={promo.id}
-                  className="flex items-center justify-between gap-2 rounded-lg border border-px-ink/30 bg-px-paper/60 px-3 py-2 text-xs"
-                >
-                  <div>
-                    <div className="font-bold">{promo.name}</div>
-                    <div className="text-[11px] text-neutral-600">
-                      {labelZh(promo.promo_type)} · 數值 {promo.discount_value}
-                    </div>
-                  </div>
+          {/* Member Promotions */}
+          <div className="grid gap-6 lg:grid-cols-12">
+            <section className="px-card p-6 lg:col-span-5">
+              <h3 className="text-lg font-bold">
+                新增會員促銷活動（寫入 promotions）
+              </h3>
+              <div className="mt-3 grid grid-cols-3 gap-2">
+                {(
+                  [
+                    { id: "POINTS", label: "滿額贈點" },
+                    { id: "BOGO", label: "買一送一" },
+                    { id: "SECOND_50", label: "第二件五折" },
+                  ] as const
+                ).map((tpl) => (
                   <button
+                    key={tpl.id}
                     type="button"
-                    disabled={busy}
-                    onClick={() => mutate("/api/marketing", { action: "toggle_promo", id: promo.id })}
-                    className={`rounded-full border border-px-ink px-3 py-1 font-bold ${
-                      promo.is_active ? "bg-px-mint" : "bg-white text-neutral-500"
+                    onClick={() => switchPromoTemplate(tpl.id)}
+                    className={`rounded-lg border border-px-ink py-2 text-xs font-bold ${
+                      promoTemplate === tpl.id
+                        ? "bg-px-navy text-white"
+                        : "bg-white hover:bg-px-paper"
                     }`}
                   >
-                    {promo.is_active ? "啟用中" : "已停用"}
+                    {tpl.label}
+                  </button>
+                ))}
+              </div>
+
+              <form onSubmit={handleCreatePromo} className="mt-4 space-y-3">
+                <div>
+                  <label className="mb-1 block text-xs font-bold">
+                    活動名稱
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={promoName}
+                    onChange={(e) => setPromoName(e.target.value)}
+                    className="px-input"
+                  />
+                </div>
+                {promoTemplate === "POINTS" ? (
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="mb-1 block text-xs font-bold">
+                        滿額門檻 (NT$)
+                      </label>
+                      <input
+                        type="number"
+                        min={100}
+                        step={50}
+                        value={promoMinSpend}
+                        onChange={(e) =>
+                          setPromoMinSpend(Number(e.target.value) || 100)
+                        }
+                        className="px-input"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-bold">
+                        點數倍率
+                      </label>
+                      <input
+                        type="number"
+                        min={2}
+                        max={10}
+                        value={promoMultiplier}
+                        onChange={(e) =>
+                          setPromoMultiplier(Number(e.target.value) || 2)
+                        }
+                        className="px-input"
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <div>
+                    <label className="mb-1 block text-xs font-bold">
+                      指定活動商品
+                    </label>
+                    <select
+                      value={promoProductId}
+                      onChange={(e) => {
+                        setPromoProductId(e.target.value);
+                        const p = productMap.get(e.target.value);
+                        if (p) {
+                          setPromoName(
+                            promoTemplate === "BOGO"
+                              ? `會員專享：${p.name} 買一送一`
+                              : `限時促銷：${p.name} 第二件五折`
+                          );
+                        }
+                      }}
+                      className="px-input"
+                    >
+                      {products.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}（原價 NT${p.selling_price}）
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="px-btn px-btn-navy w-full"
+                >
+                  建立並立即啟用促銷活動 ↗︎
+                </button>
+              </form>
+            </section>
+
+            <section className="px-card p-6 lg:col-span-7">
+              <h3 className="text-lg font-bold">促銷活動主檔（promotions）</h3>
+              <div className="mt-3 space-y-2">
+                {promotions.map((promo) => (
+                  <div
+                    key={promo.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-px-ink/30 bg-px-paper/60 px-3.5 py-2.5 text-xs"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="font-bold">{promo.name}</div>
+                      <div className="font-mono text-[11px] text-neutral-600 break-all">
+                        {promo.id} · {labelZh(promo.promo_type)} · 數值{" "}
+                        {promo.discount_value} · {promo.target_condition ?? "無"}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        mutate("/api/marketing", {
+                          action: "toggle_promo",
+                          id: promo.id,
+                        })
+                      }
+                      className={`shrink-0 rounded-full border border-px-ink px-3 py-1 font-bold ${
+                        promo.is_active
+                          ? "bg-px-mint"
+                          : "bg-white text-neutral-500"
+                      }`}
+                    >
+                      {promo.is_active ? "啟用中" : "已停用"}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </section>
+          </div>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB 03: POS / PX Go Multi-Item Checkout + Scrap Records           */}
+      {/* ================================================================= */}
+      {activeTab === "pos" && (
+        <div className="space-y-6">
+          <div className="grid gap-6 lg:grid-cols-12">
+            {/* Left Catalog */}
+            <section className="px-card p-6 lg:col-span-7">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="px-section-label font-bold text-px-navy">
+                    03 / POS & PX GO CHECKOUT
+                  </div>
+                  <h2 className="mt-1 text-xl font-bold">
+                    賣場商品批號清單（依效期排序・過期自動鎖定）
+                  </h2>
+                </div>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setChannel("POS_STORE")}
+                    className={`rounded-lg border border-px-ink px-3 py-1.5 text-xs font-bold ${
+                      channel === "POS_STORE"
+                        ? "bg-px-navy text-white"
+                        : "bg-white"
+                    }`}
+                  >
+                    門市 POS
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setChannel("PX_GO_DELIVERY")}
+                    className={`rounded-lg border border-px-ink px-3 py-1.5 text-xs font-bold ${
+                      channel === "PX_GO_DELIVERY"
+                        ? "bg-px-navy text-white"
+                        : "bg-white"
+                    }`}
+                  >
+                    全聯小時達
                   </button>
                 </div>
-              ))}
-            </div>
+              </div>
 
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void mutate("/api/marketing", {
-                  action: "create_promo",
-                  payload: {
-                    name: promoName,
-                    promo_type: promoType,
-                    discount_value: Number(promoValue),
-                    target_condition: "門市指定生鮮／烘焙商品",
-                    start_date: "2026-12-01 00:00:00",
-                    end_date: "2026-12-31 23:59:59",
-                  },
-                });
-              }}
-              className="mt-3 grid grid-cols-[1fr_110px_70px_70px] gap-2 text-xs"
-            >
-              <input type="text" value={promoName} onChange={(e) => setPromoName(e.target.value)} placeholder="新促銷活動名稱" className="px-input" />
-              <select value={promoType} onChange={(e) => setPromoType(e.target.value as "DISCOUNT_RATE" | "BOGO" | "POINTS_MULTIPLIER")} className="px-input">
-                <option value="DISCOUNT_RATE">打折</option>
-                <option value="BOGO">買一送一</option>
-                <option value="POINTS_MULTIPLIER">點數加倍</option>
-              </select>
-              <input type="number" step="0.05" value={promoValue} onChange={(e) => setPromoValue(Number(e.target.value))} className="px-input" />
-              <button type="submit" disabled={busy} className="rounded-lg border border-px-ink bg-px-navy font-bold text-white">
-                新增
-              </button>
-            </form>
-          </div>
-        </section>
-      </div>
-
-      {/* Recent Sales Orders + Scrap History */}
-      <div className="mt-8 grid gap-6 lg:grid-cols-[1.3fr_0.7fr]">
-        <section className="px-card overflow-hidden">
-          <div className="border-b-[1.5px] border-px-ink bg-px-paper px-5 py-3.5">
-            <h3 className="font-bold">門市銷售訂單紀錄</h3>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-px-ink/30 bg-px-ice/60">
-                <tr>
-                  <th className="px-4 py-2.5">訂單編號</th>
-                  <th className="px-4 py-2.5">通路 / 商品</th>
-                  <th className="px-4 py-2.5 text-right">原價</th>
-                  <th className="px-4 py-2.5 text-right">折扣</th>
-                  <th className="px-4 py-2.5 text-right">實收</th>
-                  <th className="px-4 py-2.5 text-right">點數</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-neutral-200">
-                {orders.map((ord) => {
-                  const items = orderItems.filter((i) => i.order_id === ord.id);
-                  const firstProd = products.find((p) => p.id === items[0]?.product_id);
+              <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                {salesFloorStock.map((row) => {
+                  const isExp = row.tier === "EXPIRED";
+                  const inCart =
+                    cart.find((c) => c.inventory_id === row.inv.id)?.quantity ??
+                    0;
                   return (
-                    <tr key={ord.id} className="hover:bg-px-paper/50">
-                      <td className="px-4 py-3 font-mono font-bold text-px-navy">{ord.id}</td>
-                      <td className="px-4 py-3">
-                        <div className="flex items-center gap-2.5">
-                          {firstProd && (
-                            <Image
-                              src={getProductImage(firstProd.id)}
-                              alt={firstProd.name}
-                              width={32}
-                              height={32}
-                              className="h-8 w-8 rounded border border-px-ink object-cover"
-                            />
-                          )}
+                    <div
+                      key={row.inv.id}
+                      className={`flex flex-col justify-between rounded-xl border-[1.5px] border-px-ink p-3.5 ${
+                        isExp
+                          ? "bg-px-blush/50"
+                          : inCart > 0
+                            ? "bg-px-ice/70"
+                            : "bg-white"
+                      }`}
+                    >
+                      <div className="flex items-start gap-2.5">
+                        <Image
+                          src={getProductImage(row.prod.id)}
+                          alt={row.prod.name}
+                          width={44}
+                          height={44}
+                          className="h-11 w-11 rounded-lg border border-px-ink object-cover"
+                        />
+                        <div className="min-w-0 flex-1 text-xs">
+                          <div className="font-bold">{row.prod.name}</div>
+                          <div className="font-mono text-[11px] text-neutral-500">
+                            {row.batch.id} · 效期 {row.batch.expiry_date}
+                          </div>
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                            <span className="font-bold text-px-navy">
+                              {formatNtd(row.effectivePrice)}
+                            </span>
+                            {row.xsgPromo && !isExp && (
+                              <span className="rounded bg-px-yellow px-1.5 py-0.5 text-[10px] font-bold">
+                                惜食光 {row.xsgPromo.discount_value * 10} 折
+                              </span>
+                            )}
+                            <span className="text-[11px] text-neutral-600">
+                              餘 {row.inv.quantity} {row.prod.unit}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                      <div className="mt-3">
+                        {isExp ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setScrapInvId(row.inv.id);
+                              setScrapQty(row.inv.quantity);
+                              setScrapReason("過期報廢（POS 攔截逾效期品）");
+                            }}
+                            className="w-full rounded-lg border border-px-ink bg-px-red py-1.5 text-xs font-bold text-white"
+                          >
+                            已過期禁止結帳・帶入報廢單
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={inCart >= row.inv.quantity}
+                            onClick={() => addToCart(row)}
+                            className="w-full rounded-lg border border-px-ink bg-px-navy py-1.5 text-xs font-bold text-white disabled:opacity-40"
+                          >
+                            {inCart > 0
+                              ? `再加 1 件（購物車已有 ${inCart}）`
+                              : "+ 加入結帳車"}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* Right Cart & Scrap */}
+            <div className="space-y-6 lg:col-span-5">
+              <section className="px-card p-6">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-lg font-bold">
+                    {channel === "PX_GO_DELIVERY"
+                      ? "全聯小時達結帳車"
+                      : "門市 POS 收銀結帳車"}
+                  </h3>
+                  {cart.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setCart([])}
+                      className="text-xs font-bold text-px-red"
+                    >
+                      清空
+                    </button>
+                  )}
+                </div>
+
+                <div className="mt-3 grid grid-cols-2 gap-3 text-xs">
+                  <div>
+                    <label className="mb-1 block font-bold">會員編號</label>
+                    <input
+                      type="text"
+                      value={memberId}
+                      onChange={(e) => setMemberId(e.target.value)}
+                      placeholder="留空為非會員"
+                      className="px-input"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block font-bold">付款方式</label>
+                    <select
+                      value={paymentMethod}
+                      onChange={(e) =>
+                        setPaymentMethod(
+                          e.target.value as
+                            | "CASH"
+                            | "CREDIT_CARD"
+                            | "PX_PAY"
+                            | "E_PAYMENT"
+                        )
+                      }
+                      className="px-input"
+                    >
+                      <option value="PX_PAY">PX Pay</option>
+                      <option value="CASH">現金</option>
+                      <option value="CREDIT_CARD">信用卡</option>
+                      <option value="E_PAYMENT">全支付／電子支付</option>
+                    </select>
+                  </div>
+                </div>
+
+                {cartSummary.lines.length === 0 ? (
+                  <div className="mt-4 rounded-xl border border-dashed border-px-ink/40 bg-px-paper/60 p-5 text-center text-xs text-neutral-600">
+                    請由左側點選未過期賣場商品加入購物車，系統將自動套用惜食光／買一送一／第二件五折並試算福利點數。
+                  </div>
+                ) : (
+                  <div className="mt-4 space-y-2">
+                    {cartSummary.lines.map((l) => (
+                      <div
+                        key={l.inventory_id}
+                        className="rounded-xl border border-px-ink/30 bg-px-paper/60 p-3 text-xs"
+                      >
+                        <div className="flex items-start justify-between gap-2">
                           <div>
+                            <div className="font-bold">
+                              {l.stockRow.prod.name}
+                            </div>
+                            {l.appliedPromoName && (
+                              <div className="text-[11px] font-bold text-emerald-700">
+                                ✓ {l.appliedPromoName} (-{formatNtd(l.disc)})
+                              </div>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateCartQty(
+                                  l.inventory_id,
+                                  l.quantity - 1,
+                                  l.stockRow.inv.quantity
+                                )
+                              }
+                              className="h-6 w-6 rounded border border-px-ink bg-white font-bold"
+                            >
+                              -
+                            </button>
+                            <span className="w-5 text-center font-mono font-bold">
+                              {l.quantity}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateCartQty(
+                                  l.inventory_id,
+                                  l.quantity + 1,
+                                  l.stockRow.inv.quantity
+                                )
+                              }
+                              className="h-6 w-6 rounded border border-px-ink bg-white font-bold"
+                            >
+                              +
+                            </button>
+                          </div>
+                        </div>
+                        <div className="mt-1 flex justify-between font-mono text-[11px]">
+                          <span>均價 {formatNtd(l.unitPrice)}</span>
+                          <span className="font-bold">
+                            {formatNtd(l.lineFinal)}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="mt-4 space-y-1.5 rounded-xl border border-px-ink bg-px-ice p-3.5 text-xs font-mono">
+                  <div className="flex justify-between">
+                    <span>原價小計 (subtotal)</span>
+                    <span>{formatNtd(cartSummary.subtotal)}</span>
+                  </div>
+                  <div className="flex justify-between font-bold text-emerald-700">
+                    <span>促銷折讓 (discount)</span>
+                    <span>-{formatNtd(cartSummary.totalDiscount)}</span>
+                  </div>
+                  <div className="flex justify-between border-t border-px-ink/20 pt-1.5 text-base font-bold text-px-navy">
+                    <span>實收總金額 (final)</span>
+                    <span>{formatNtd(cartSummary.finalAmount)}</span>
+                  </div>
+                  <div className="flex justify-between text-[11px] font-bold text-amber-800">
+                    <span>
+                      贈送福利點數
+                      {cartSummary.pointsMultiplier > 1
+                        ? ` (${cartSummary.pointsMultiplier}倍送!)`
+                        : ""}
+                    </span>
+                    <span>+{cartSummary.earnedPoints} 點</span>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={
+                    busy ||
+                    loading ||
+                    cartSummary.lines.length === 0 ||
+                    cartSummary.hasExpired
+                  }
+                  onClick={handleCheckout}
+                  className="px-btn px-btn-navy mt-4 w-full"
+                >
+                  確認結帳並扣減批號庫存 ↗︎
+                </button>
+              </section>
+
+              {/* Scrap Form */}
+              <section className="px-card p-6">
+                <div className="px-section-label font-bold text-px-red">
+                  SCRAP & LOSS CONTROL
+                </div>
+                <h3 className="mt-1 text-lg font-bold">
+                  生鮮／過期商品報廢單（寫入 scrap_records）
+                </h3>
+                <form onSubmit={handleScrap} className="mt-3 space-y-3">
+                  <div>
+                    <label className="mb-1 block text-xs font-bold">
+                      選擇報廢批號
+                    </label>
+                    <select
+                      value={activeScrapOption?.inv.id ?? ""}
+                      onChange={(e) => setScrapInvId(e.target.value)}
+                      className="px-input"
+                    >
+                      {enrichedInventory.map(({ inv, batch, prod, tier }) => (
+                        <option key={inv.id} value={inv.id}>
+                          {tier === "EXPIRED" ? "[已過期] " : ""}[
+                          {labelZh(inv.storage_location)}] {prod.name} ·{" "}
+                          {batch.batch_number} · 進價 NT${batch.unit_cost} · 餘{" "}
+                          {inv.quantity}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="mb-1 block text-xs font-bold">
+                        報廢數量
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={activeScrapOption?.inv.quantity ?? 10}
+                        value={scrapQty}
+                        onChange={(e) => setScrapQty(Number(e.target.value))}
+                        className="px-input"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-bold">
+                        成本損失（進價 × 數量）
+                      </label>
+                      <div className="px-input bg-px-blush font-bold text-px-red">
+                        {formatNtd(
+                          roundMoney(
+                            (activeScrapOption?.batch.unit_cost ?? 0) * scrapQty
+                          )
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-bold">
+                      報廢原因
+                    </label>
+                    <input
+                      type="text"
+                      value={scrapReason}
+                      onChange={(e) => setScrapReason(e.target.value)}
+                      className="px-input"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={busy || !activeScrapOption}
+                    className="px-btn px-btn-dark w-full"
+                  >
+                    提交報廢單並拋轉財務損耗 ↗︎
+                  </button>
+                </form>
+              </section>
+            </div>
+          </div>
+
+          {/* Orders & Scraps History */}
+          <div className="grid gap-6 lg:grid-cols-[1.3fr_0.7fr]">
+            <section className="px-card overflow-hidden">
+              <div className="border-b-[1.5px] border-px-ink bg-px-paper px-5 py-3.5">
+                <h3 className="font-bold">門市銷售訂單紀錄（sales_orders）</h3>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-px-ink/30 bg-px-ice/60">
+                    <tr>
+                      <th className="px-4 py-2.5">訂單編號</th>
+                      <th className="px-4 py-2.5">通路 / 商品</th>
+                      <th className="px-4 py-2.5 text-right">原價</th>
+                      <th className="px-4 py-2.5 text-right">折讓</th>
+                      <th className="px-4 py-2.5 text-right">實收</th>
+                      <th className="px-4 py-2.5 text-right">點數</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-neutral-200">
+                    {orders.slice(0, 10).map((ord) => {
+                      const items = orderItems.filter(
+                        (i) => i.order_id === ord.id
+                      );
+                      const firstProd = productMap.get(
+                        items[0]?.product_id ?? ""
+                      );
+                      return (
+                        <tr key={ord.id}>
+                          <td className="px-4 py-3 font-mono font-bold text-px-navy">
+                            {ord.id}
+                          </td>
+                          <td className="px-4 py-3">
                             <div className="font-semibold">
-                              {firstProd?.name ?? "門市商品"} {items.length > 1 ? `等 ${items.length} 項` : ""}
+                              {firstProd?.name ?? "門市商品"}{" "}
+                              {items.length > 1 ? `等 ${items.length} 項` : ""}
                             </div>
                             <div className="text-[11px] text-neutral-500">
                               {labelZh(ord.channel)} · {ord.member_id ?? "非會員"}
                             </div>
-                          </div>
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 text-right">{formatNtd(ord.subtotal_amount)}</td>
-                      <td className="px-4 py-3 text-right text-px-red">-{formatNtd(ord.discount_amount)}</td>
-                      <td className="px-4 py-3 text-right font-bold">{formatNtd(ord.final_amount)}</td>
-                      <td className="px-4 py-3 text-right font-mono">{ord.earned_points} 點</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </section>
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            {formatNtd(ord.subtotal_amount)}
+                          </td>
+                          <td className="px-4 py-3 text-right text-px-red">
+                            -{formatNtd(ord.discount_amount)}
+                          </td>
+                          <td className="px-4 py-3 text-right font-bold">
+                            {formatNtd(ord.final_amount)}
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono">
+                            {ord.earned_points} 點
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </section>
 
-        <section className="px-card overflow-hidden">
-          <div className="border-b-[1.5px] border-px-ink bg-px-blush px-5 py-3.5">
-            <h3 className="font-bold">生鮮商品報廢紀錄</h3>
-          </div>
-          <div className="divide-y divide-neutral-200 p-4">
-            {scraps.map((s) => {
-              const prod = products.find((p) => p.id === s.product_id);
-              return (
-                <div key={s.id} className="flex items-center justify-between gap-3 py-3 first:pt-0 last:pb-0">
-                  <div className="flex items-center gap-2.5">
-                    {prod && (
-                      <Image
-                        src={getProductImage(prod.id)}
-                        alt={prod.name}
-                        width={36}
-                        height={36}
-                        className="h-9 w-9 rounded border border-px-ink object-cover"
-                      />
-                    )}
-                    <div className="text-xs">
-                      <div className="font-bold">{prod?.name ?? s.product_id}</div>
-                      <div className="text-neutral-600">
-                        {s.scrap_qty} 件 · {s.reason}
+            <section className="px-card overflow-hidden">
+              <div className="border-b-[1.5px] border-px-ink bg-px-blush px-5 py-3.5">
+                <h3 className="font-bold">商品報廢紀錄（scrap_records）</h3>
+              </div>
+              <div className="divide-y divide-neutral-200 p-4">
+                {scraps.map((s) => {
+                  const prod = productMap.get(s.product_id);
+                  return (
+                    <div
+                      key={s.id}
+                      className="flex items-center justify-between gap-3 py-3 first:pt-0 last:pb-0 text-xs"
+                    >
+                      <div>
+                        <div className="font-bold">
+                          {prod?.name ?? s.product_id}
+                        </div>
+                        <div className="text-neutral-600">
+                          {s.scrap_qty} 件 · {s.reason}
+                        </div>
+                      </div>
+                      <div className="font-mono font-bold text-px-red">
+                        -{formatNtd(s.cost_loss)}
                       </div>
                     </div>
-                  </div>
-                  <div className="text-right font-mono text-xs font-bold text-px-red">
-                    -{formatNtd(s.cost_loss)}
-                  </div>
-                </div>
-              );
-            })}
+                  );
+                })}
+              </div>
+            </section>
           </div>
-        </section>
-      </div>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB 04: Daily Finance Sync & Balanced Journal Entries             */}
+      {/* ================================================================= */}
+      {activeTab === "finance" && (
+        <div className="space-y-6">
+          <section className="px-card p-6">
+            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-px-ink/20 pb-4">
+              <div>
+                <div className="px-section-label font-bold text-px-navy">
+                  04 / CROSS-MODULE → FINANCE ACCOUNTING
+                </div>
+                <h2 className="mt-1 text-xl font-bold">
+                  每日「銷售總額、折扣折讓、過期報廢損耗」財務連動總覽
+                </h2>
+                <p className="mt-0.5 text-xs text-neutral-600">
+                  每一筆 POS／小時達結帳與報廢單皆即時拋轉財務會計模組，自動生成借貸平衡之 SALES 與 SCRAP 傳票。
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={handleExportFinanceJson}
+                  className="rounded-xl border-[1.5px] border-px-ink bg-white px-4 py-2 text-xs font-bold hover:bg-px-paper"
+                >
+                  匯出財務對接 JSON
+                </button>
+                <Link
+                  href="/finance/ledger"
+                  className="px-btn px-btn-navy inline-flex items-center"
+                >
+                  前往財務總帳傳票查核 ↗︎
+                </Link>
+              </div>
+            </div>
+
+            <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="rounded-xl border-[1.5px] border-px-ink bg-px-paper p-4">
+                <div className="text-xs font-bold text-neutral-600">
+                  銷售原價總額（subtotal）
+                </div>
+                <div className="mt-1 text-2xl font-bold">
+                  {formatNtd(financeSummary.grossSales)}
+                </div>
+                <div className="mt-1 text-[11px] text-neutral-600">
+                  POS {financeSummary.posCount} 筆 · 小時達{" "}
+                  {financeSummary.pxGoCount} 筆
+                </div>
+              </div>
+              <div className="rounded-xl border-[1.5px] border-px-ink bg-px-yellow/40 p-4">
+                <div className="text-xs font-bold text-neutral-700">
+                  折扣折讓總金額（discount）
+                </div>
+                <div className="mt-1 text-2xl font-bold text-amber-800">
+                  {formatNtd(financeSummary.totalDiscount)}
+                </div>
+                <div className="mt-1 text-[11px] text-neutral-700">
+                  惜食光＋會員促銷累計折讓
+                </div>
+              </div>
+              <div className="rounded-xl border-[1.5px] border-px-ink bg-px-ice p-4">
+                <div className="text-xs font-bold text-px-navy">
+                  實收淨額（final_amount）
+                </div>
+                <div className="mt-1 text-2xl font-bold text-px-navy">
+                  {formatNtd(financeSummary.netSales)}
+                </div>
+                <div className="mt-1 text-[11px] text-neutral-600">
+                  已同步拋轉至 sales_payments
+                </div>
+              </div>
+              <div className="rounded-xl border-[1.5px] border-px-ink bg-px-blush p-4">
+                <div className="text-xs font-bold text-px-red">
+                  過期／破損報廢損耗（cost_loss）
+                </div>
+                <div className="mt-1 text-2xl font-bold text-px-red">
+                  {formatNtd(financeSummary.totalScrapLoss)}
+                </div>
+                <div className="mt-1 text-[11px] text-neutral-700">
+                  共報廢 {financeSummary.totalScrapQty} 件（依進價認列）
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section className="px-card overflow-hidden">
+            <div className="border-b-[1.5px] border-px-ink bg-px-paper px-5 py-3.5">
+              <h3 className="font-bold">
+                行銷模組拋轉生成之財務會計傳票明細（journal_entries & journal_entry_lines）
+              </h3>
+            </div>
+            <div className="divide-y divide-neutral-200 p-5 space-y-5">
+              {financeSummary.marketingEntries.slice(0, 6).map((je) => {
+                const lines = journalLines.filter(
+                  (l) => l.journal_entry_id === je.id
+                );
+                const dSum = roundMoney(
+                  lines.reduce((s, l) => s + l.debit_amount, 0)
+                );
+                const cSum = roundMoney(
+                  lines.reduce((s, l) => s + l.credit_amount, 0)
+                );
+                return (
+                  <div key={je.id} className="pt-4 first:pt-0">
+                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-2">
+                        <span className="rounded border border-px-ink bg-px-navy px-2 py-0.5 font-mono font-bold text-white">
+                          {je.voucher_no}
+                        </span>
+                        <span className="rounded border border-px-ink bg-px-yellow px-2 py-0.5 font-bold">
+                          {labelZh(je.source_type)}
+                        </span>
+                        <span className="font-bold">{je.description}</span>
+                      </div>
+                      <span className="rounded-full border border-px-ink bg-px-mint px-2.5 py-0.5 font-bold">
+                        ✓ 借貸平衡（{formatNtd(dSum)} = {formatNtd(cSum)}）·{" "}
+                        {labelZh(je.posting_status)}
+                      </span>
+                    </div>
+                    <table className="w-full text-left text-xs">
+                      <thead className="border-b border-px-ink/30 text-neutral-500">
+                        <tr>
+                          <th className="py-1.5">會計科目</th>
+                          <th className="py-1.5">分錄說明</th>
+                          <th className="py-1.5 text-right">借方</th>
+                          <th className="py-1.5 text-right">貸方</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-neutral-100 font-mono">
+                        {lines.map((l) => {
+                          const acc = coaMap.get(l.account_id);
+                          return (
+                            <tr key={l.id}>
+                              <td className="py-1.5 font-sans font-semibold">
+                                {acc
+                                  ? `${acc.account_code} ${acc.account_name}`
+                                  : l.account_id}
+                              </td>
+                              <td className="py-1.5 font-sans text-neutral-600">
+                                {l.line_description}
+                              </td>
+                              <td className="py-1.5 text-right">
+                                {l.debit_amount > 0
+                                  ? formatNtd(l.debit_amount)
+                                  : "—"}
+                              </td>
+                              <td className="py-1.5 text-right">
+                                {l.credit_amount > 0
+                                  ? formatNtd(l.credit_amount)
+                                  : "—"}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        </div>
+      )}
     </div>
   );
 }
