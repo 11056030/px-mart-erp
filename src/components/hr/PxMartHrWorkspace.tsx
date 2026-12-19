@@ -370,8 +370,7 @@ export default function PxMartHrWorkspace() {
         <div className="hero-card">
           <div className="hero-top">
             <div>
-              <div className="eyebrow">HUMAN RESOURCES &amp; STORE WORKFORCE</div>
-              <div className="hero-title">全聯人力資源管理中心</div>
+              <div className="hero-title" style={{ fontSize: 20 }}>門市排班與支援作業看板</div>
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
               <select
@@ -458,7 +457,6 @@ export default function PxMartHrWorkspace() {
             <div className="panel-card">
               <div className="panel-header-row">
                 <div>
-                  <div className="eyebrow">01 / EMPLOYEE SKILLS</div>
                   <div className="panel-title">員工主檔與技能資格矩陣</div>
                 </div>
                 <button
@@ -584,7 +582,8 @@ export default function PxMartHrWorkspace() {
                 </form>
               )}
 
-              <table className="px-matrix-table">
+              <div style={{ overflowX: "auto" }}>
+                <table className="px-matrix-table" style={{ minWidth: 520 }}>
                 <thead>
                   <tr>
                     <th>人員</th>
@@ -623,10 +622,10 @@ export default function PxMartHrWorkspace() {
                   ))}
                 </tbody>
               </table>
+              </div>
             </div>
 
             <div className="panel-card">
-              <div className="eyebrow">02 / CERTIFICATIONS</div>
               <div className="panel-title">證照提醒</div>
               <div className="panel-desc">檢視即期證照與目前可支援收銀人力。</div>
               <div className="item-box">
@@ -669,8 +668,7 @@ export default function PxMartHrWorkspace() {
             <div className="panel-card">
               <div className="panel-header-row">
                 <div>
-                  <div className="eyebrow">WORKAREA A · SHIFT SCHEDULING</div>
-                  <div className="panel-title">排班工作區（早晚班混編排班）</div>
+                  <div className="panel-title">早晚班排班作業</div>
                 </div>
                 <button
                   type="button"
@@ -787,8 +785,7 @@ export default function PxMartHrWorkspace() {
 
             {/* 右側工作區：請支援收銀工作區 */}
             <div className="panel-card">
-              <div className="eyebrow">WORKAREA B · CASHIER SUPPORT DISPATCH</div>
-              <div className="panel-title">請支援收銀工作區（呼叫與工時回報）</div>
+              <div className="panel-title">請支援收銀調度</div>
               <div className="panel-desc">
                 尖峰時段一鍵呼叫具收銀資格人員支援，回報後自動累積工時與成本歸屬。
               </div>
@@ -917,7 +914,6 @@ export default function PxMartHrWorkspace() {
         {tab === "payroll" && (
           <div className="grid-2">
             <div className="panel-card">
-              <div className="eyebrow">01 / CLOCK &amp; PAYROLL LIST</div>
               <div className="panel-title">出勤打卡核對與薪資總額</div>
               <div className="panel-desc">
                 點選人員查看右側薪資拆解，若打卡時數有落差可一鍵同步。
@@ -968,7 +964,6 @@ export default function PxMartHrWorkspace() {
             </div>
 
             <div className="panel-card">
-              <div className="eyebrow">02 / SALARY CALCULATOR</div>
               <div className="panel-title">薪資明細與試算（{selectedEmp.name}）</div>
               <div className="panel-desc">
                 調整全勤獎金或支援津貼標準，即時看應發薪資變化。
@@ -1045,7 +1040,6 @@ export default function PxMartHrWorkspace() {
         {/* 4. 財務會計與門市淨利 */}
         {tab === "finance" && (
           <div className="panel-card">
-            <div className="eyebrow">01 / FINANCE INTEGRATION &amp; NET PROFIT</div>
             <div className="panel-title">各門市人事薪資總額拋轉財務會計</div>
             <div className="panel-desc">
               將各門市人事薪資（含支援分攤）轉入薪資費用支出，並同步預覽門市真實淨利。
@@ -1070,7 +1064,7 @@ export default function PxMartHrWorkspace() {
                   <div
                     key={st.code}
                     className="item-box"
-                    style={{ border: "1.5px solid #111827", borderRadius: 18, padding: 16 }}
+                    style={{ border: "1px solid #e2e8f0", borderRadius: 12, padding: 16 }}
                   >
                     <div className="row-top">
                       <div>

@@ -598,21 +598,18 @@ export function MarketingWorkspace() {
   }
 
   return (
-    <div className="mx-auto max-w-[1440px] px-4 py-8 sm:px-[4.2%]">
+    <div>
       <NoticeBanner notice={notice} onClose={clearNotice} />
 
-      {/* Hero Banner */}
-      <div className="mb-6 rounded-2xl border-[1.5px] border-px-ink bg-px-yellow p-6 shadow-brutal">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <span className="px-section-label font-bold text-px-ink/80">
-              SALES & MARKETING OPERATIONS · 模組 2
-            </span>
-            <h1 className="mt-1 text-2xl font-bold tracking-tight sm:text-3xl">
-              銷售與行銷管理中心（FEFO 調撥・惜食光促銷・POS／小時達・財務分錄）
+      {/* Enterprise Header & Store / Clock Controls */}
+      <div className="mb-6 border-b border-slate-200 pb-5">
+        <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+          <div className="min-w-0">
+            <h1 className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
+              銷售與行銷管理
             </h1>
-            <p className="mt-1.5 text-sm text-neutral-800">
-              對齊官方 29 表 Schema：FEFO 先到期先出補貨、≤ 24 小時惜食光一鍵 6/8 折、多促銷 POS／小時達結帳、進價報廢與財務借貸平衡傳票連動。
+            <p className="mt-1 text-sm text-slate-500">
+              管理門市先到期先出調撥、即期惜食光促銷、POS 與小時達結帳、商品報廢及銷貨財務入帳。
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -623,7 +620,7 @@ export function MarketingWorkspace() {
                 setStoreId(e.target.value);
                 setCart([]);
               }}
-              className="rounded-lg border-[1.5px] border-px-ink bg-white px-3 py-1.5 text-xs font-bold"
+              className="px-input !w-auto text-xs font-semibold"
             >
               <option value="STORE-TPE-001">
                 {getStoreLabel("STORE-TPE-001")}
@@ -633,14 +630,14 @@ export function MarketingWorkspace() {
               </option>
             </select>
             <select
-              aria-label="門市模擬時鐘"
+              aria-label="門市營業時段"
               value={clockIso}
               onChange={(e) => setClockIso(e.target.value)}
-              className="rounded-lg border-[1.5px] border-px-ink bg-white px-3 py-1.5 text-xs font-bold"
+              className="px-input !w-auto text-xs font-semibold"
             >
               {CLOCK_PRESETS.map((c) => (
                 <option key={c.iso} value={c.iso}>
-                  時鐘：{c.label}（{c.sublabel}）
+                  時段：{c.label}（{c.sublabel}）
                 </option>
               ))}
             </select>
@@ -651,26 +648,26 @@ export function MarketingWorkspace() {
         <div className="mt-5 flex flex-wrap gap-2">
           {(
             [
-              { id: "replenishment", label: "01 門市調撥與上架（FEFO）" },
+              { id: "replenishment", label: "門市調撥與上架" },
               {
                 id: "promotions",
-                label: `02 惜食光與促銷引擎 ★（${xsg60List.length + xsg80List.length} 批即期）`,
+                label: `惜食光與促銷管理（${xsg60List.length + xsg80List.length} 批即期）`,
               },
               {
                 id: "pos",
-                label: `03 POS / 小時達結帳與報廢（車內 ${cart.reduce((s, c) => s + c.quantity, 0)}）`,
+                label: `門市收銀與報廢（購物車 ${cart.reduce((s, c) => s + c.quantity, 0)}）`,
               },
-              { id: "finance", label: "04 財務會計分錄連動" },
+              { id: "finance", label: "銷貨與報廢財務彙總" },
             ] as const
           ).map((t) => (
             <button
               key={t.id}
               type="button"
               onClick={() => setActiveTab(t.id)}
-              className={`rounded-xl border-[1.5px] border-px-ink px-4 py-2 text-xs font-bold transition-all ${
+              className={`whitespace-nowrap rounded-lg px-3.5 py-2 text-sm font-semibold transition-colors ${
                 activeTab === t.id
-                  ? "bg-px-navy text-white shadow-[2px_2px_0_#111]"
-                  : "bg-white text-px-ink hover:bg-px-paper"
+                  ? "bg-px-navy text-white shadow-sm"
+                  : "border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900"
               }`}
             >
               {t.label}
@@ -685,14 +682,11 @@ export function MarketingWorkspace() {
       {activeTab === "replenishment" && (
         <div className="grid gap-6 lg:grid-cols-12">
           <section className="px-card p-6 lg:col-span-5">
-            <div className="px-section-label font-bold text-px-navy">
-              01 / FEFO REPLENISHMENT
-            </div>
-            <h2 className="mt-1 text-xl font-bold">
-              門市向總倉申請要貨與上架（先到期先出）
+            <h2 className="text-base font-bold text-slate-900">
+              門市向倉庫申請要貨與上架（先到期先出）
             </h2>
-            <p className="mt-1 text-xs text-neutral-600">
-              自動依 product_batches.expiry_date 由近至遠拆批調出，嚴禁調撥已過期批號，同步寫入 replenishment_records 與更新庫存。
+            <p className="mt-1 text-xs text-slate-500">
+              系統依批號效期由近至遠自動拆批調撥，已過期批號將自動鎖定禁止上架。
             </p>
 
             <form onSubmit={handleFefoReplenish} className="mt-4 space-y-4">
@@ -864,16 +858,13 @@ export function MarketingWorkspace() {
       {activeTab === "promotions" && (
         <div className="space-y-6">
           <section className="px-card overflow-hidden">
-            <div className="flex flex-wrap items-center justify-between gap-4 border-b-[1.5px] border-px-ink bg-px-paper px-6 py-4">
+            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 bg-slate-50 px-6 py-4">
               <div>
-                <div className="px-section-label font-bold text-px-red">
-                  ★ CORE HIGHLIGHT / 全聯惜食光自動化引擎
-                </div>
-                <h2 className="mt-1 text-xl font-bold">
-                  距離到期 ≤ 24 小時生鮮自動偵測與一鍵貼標（6 折 / 8 折）
+                <h2 className="text-base font-bold text-slate-900">
+                  即期生鮮惜食光促銷管理（距離到期 ≤ 24 小時）
                 </h2>
-                <p className="mt-0.5 text-xs text-neutral-600">
-                  ≤ 8 小時建議 6 折（0.6）、8~24 小時建議 8 折（0.8）；已過期批號紅燈鎖定並一鍵引導轉開報廢單。
+                <p className="mt-0.5 text-xs text-slate-500">
+                  剩餘 8 小時內建議 6 折、8 至 24 小時建議 8 折；已過期批號自動鎖定並引導辦理報廢。
                 </p>
               </div>
               <button
@@ -882,7 +873,7 @@ export function MarketingWorkspace() {
                 onClick={handleApplyXsgAll}
                 className="px-btn px-btn-navy"
               >
-                一鍵全部套用惜食光標籤（{xsg60List.length + xsg80List.length} 批）↗︎
+                全部套用惜食光標籤（{xsg60List.length + xsg80List.length} 批）
               </button>
             </div>
 
@@ -1217,21 +1208,18 @@ export function MarketingWorkspace() {
             <section className="px-card p-6 lg:col-span-7">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <div className="px-section-label font-bold text-px-navy">
-                    03 / POS & PX GO CHECKOUT
-                  </div>
-                  <h2 className="mt-1 text-xl font-bold">
-                    賣場商品批號清單（依效期排序・過期自動鎖定）
+                  <h2 className="text-base font-bold text-slate-900">
+                    賣場商品批號清單（依效期排序，過期自動鎖定）
                   </h2>
                 </div>
                 <div className="flex gap-1.5">
                   <button
                     type="button"
                     onClick={() => setChannel("POS_STORE")}
-                    className={`rounded-lg border border-px-ink px-3 py-1.5 text-xs font-bold ${
+                    className={`whitespace-nowrap rounded-lg border px-3 py-1.5 text-xs font-semibold ${
                       channel === "POS_STORE"
-                        ? "bg-px-navy text-white"
-                        : "bg-white"
+                        ? "border-px-navy bg-px-navy text-white"
+                        : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
                     }`}
                   >
                     門市 POS
@@ -1239,10 +1227,10 @@ export function MarketingWorkspace() {
                   <button
                     type="button"
                     onClick={() => setChannel("PX_GO_DELIVERY")}
-                    className={`rounded-lg border border-px-ink px-3 py-1.5 text-xs font-bold ${
+                    className={`whitespace-nowrap rounded-lg border px-3 py-1.5 text-xs font-semibold ${
                       channel === "PX_GO_DELIVERY"
-                        ? "bg-px-navy text-white"
-                        : "bg-white"
+                        ? "border-px-navy bg-px-navy text-white"
+                        : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
                     }`}
                   >
                     全聯小時達
@@ -1661,51 +1649,48 @@ export function MarketingWorkspace() {
       {activeTab === "finance" && (
         <div className="space-y-6">
           <section className="px-card p-6">
-            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-px-ink/20 pb-4">
+            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-4">
               <div>
-                <div className="px-section-label font-bold text-px-navy">
-                  04 / CROSS-MODULE → FINANCE ACCOUNTING
-                </div>
-                <h2 className="mt-1 text-xl font-bold">
-                  每日「銷售總額、折扣折讓、過期報廢損耗」財務連動總覽
+                <h2 className="text-base font-bold text-slate-900">
+                  每日銷售總額、折扣折讓與報廢損耗財務彙總
                 </h2>
-                <p className="mt-0.5 text-xs text-neutral-600">
-                  每一筆 POS／小時達結帳與報廢單皆即時拋轉財務會計模組，自動生成借貸平衡之 SALES 與 SCRAP 傳票。
+                <p className="mt-0.5 text-xs text-slate-500">
+                  每一筆門市結帳與報廢單皆會自動拋轉財務總帳，產生對應之銷貨與報廢損失傳票。
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
                   onClick={handleExportFinanceJson}
-                  className="rounded-xl border-[1.5px] border-px-ink bg-white px-4 py-2 text-xs font-bold hover:bg-px-paper"
+                  className="px-btn"
                 >
-                  匯出財務對接 JSON
+                  匯出財務對帳資料
                 </button>
                 <Link
                   href="/finance/ledger"
                   className="px-btn px-btn-navy inline-flex items-center"
                 >
-                  前往財務總帳傳票查核 ↗︎
+                  前往財務總帳查核
                 </Link>
               </div>
             </div>
 
             <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-              <div className="rounded-xl border-[1.5px] border-px-ink bg-px-paper p-4">
-                <div className="text-xs font-bold text-neutral-600">
-                  銷售原價總額（subtotal）
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+                <div className="text-xs font-semibold text-slate-500">
+                  銷售原價總額
                 </div>
-                <div className="mt-1 text-2xl font-bold">
+                <div className="mt-1 text-2xl font-bold tabular-nums text-slate-900">
                   {formatNtd(financeSummary.grossSales)}
                 </div>
-                <div className="mt-1 text-[11px] text-neutral-600">
-                  POS {financeSummary.posCount} 筆 · 小時達{" "}
+                <div className="mt-1 text-xs text-slate-500">
+                  門市 {financeSummary.posCount} 筆 · 小時達{" "}
                   {financeSummary.pxGoCount} 筆
                 </div>
               </div>
-              <div className="rounded-xl border-[1.5px] border-px-ink bg-px-yellow/40 p-4">
-                <div className="text-xs font-bold text-neutral-700">
-                  折扣折讓總金額（discount）
+              <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-4">
+                <div className="text-xs font-semibold text-amber-800">
+                  折扣折讓總金額
                 </div>
                 <div className="mt-1 text-2xl font-bold text-amber-800">
                   {formatNtd(financeSummary.totalDiscount)}

@@ -16,13 +16,19 @@ export function NoticeBanner({
     <div
       role="status"
       aria-live="polite"
-      className={`mb-6 flex items-start justify-between gap-4 rounded-xl border-[1.5px] border-px-ink px-4 py-3 text-sm font-medium shadow-brutal-sm ${
-        isErr ? "bg-[#fde2e4] text-[#8b0000]" : "bg-px-mint text-px-ink"
+      className={`fixed right-4 top-20 z-50 flex max-w-md items-start justify-between gap-3 rounded-xl border px-4 py-3 text-sm font-medium shadow-lg ${
+        isErr
+          ? "border-rose-300 bg-rose-50 text-rose-900"
+          : "border-emerald-300 bg-emerald-50 text-emerald-900"
       }`}
     >
       <div className="flex items-start gap-2.5">
-        <span className="mt-0.5 inline-block h-2.5 w-2.5 shrink-0 rounded-full border border-px-ink bg-current" />
-        <span>{notice.text}</span>
+        <span
+          className={`mt-1.5 inline-block h-2 w-2 shrink-0 rounded-full ${
+            isErr ? "bg-rose-600" : "bg-emerald-600"
+          }`}
+        />
+        <span className="leading-snug">{notice.text}</span>
       </div>
       <button
         type="button"

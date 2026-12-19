@@ -19,10 +19,10 @@
 
 .px-hr-scope .hero-card {
   background: var(--white);
-  border: 1.5px solid var(--ink);
-  border-radius: 18px;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
   padding: 20px 22px;
-  box-shadow: 3px 4px 0 var(--ink);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
 }
 
 .px-hr-scope .hero-top {
@@ -67,24 +67,25 @@
 
 .px-hr-scope .sub-tab {
   background: #fff;
-  border: 1.5px solid var(--ink);
-  border-radius: 14px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
   padding: 12px 14px;
   text-align: left;
   cursor: pointer;
   color: var(--ink);
-  transition: transform 0.15s ease, box-shadow 0.15s ease;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
 }
 
 .px-hr-scope .sub-tab:hover {
-  background: #e1ecff;
+  background: #f1f5f9;
+  border-color: #cbd5e1;
 }
 
 .px-hr-scope .sub-tab.active {
   background: var(--px-blue);
-  border-color: var(--ink);
+  border-color: var(--px-blue);
   color: #fff;
-  box-shadow: 2px 3px 0 var(--ink);
+  box-shadow: 0 1px 3px rgba(20, 34, 128, 0.2);
 }
 
 .px-hr-scope .sub-tab .t-head {
@@ -115,10 +116,11 @@
 
 .px-hr-scope .panel-card {
   background: var(--white);
-  border: 1.5px solid var(--ink);
-  border-radius: 18px;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
   padding: 20px;
-  box-shadow: 3px 4px 0 var(--ink);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  min-width: 0;
 }
 
 .px-hr-scope .panel-header-row {
@@ -144,8 +146,8 @@
 .px-hr-scope .btn-add-emp {
   background: var(--px-blue);
   color: #fff;
-  border: 1.5px solid var(--ink);
-  border-radius: 999px;
+  border: 1px solid var(--px-blue);
+  border-radius: 8px;
   padding: 7px 14px;
   font-size: 12px;
   font-weight: 700;
@@ -388,10 +390,19 @@
   color: var(--muted);
 }
 
-@media (max-width: 900px) {
-  .px-hr-scope .sub-tabs,
+@media (max-width: 1100px) {
+  .px-hr-scope .sub-tabs {
+    grid-template-columns: repeat(2, 1fr);
+  }
   .px-hr-scope .grid-2,
   .px-hr-scope .grid-3 {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .px-hr-scope .sub-tabs,
+  .px-hr-scope .form-grid-2 {
     grid-template-columns: 1fr;
   }
 }

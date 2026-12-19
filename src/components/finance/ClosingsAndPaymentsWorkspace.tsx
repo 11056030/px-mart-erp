@@ -1,11 +1,14 @@
 "use client";
 
 import Image from "next/image";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useErpData } from "@/hooks/useErpData";
 import { formatNtd, getProductImage, getStoreLabel, labelZh, roundMoney, todayDate } from "@/lib/formatters";
 import { NoticeBanner } from "@/components/layout/NoticeBanner";
 import { FinanceSubNav } from "@/components/finance/FinanceSubNav";
+import { PageHeader } from "@/components/ui/PageHeader";
+import { StatusBadge } from "@/components/ui/StatusBadge";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 
 export function ClosingsAndPaymentsWorkspace() {
   const { snapshot, busy, notice, clearNotice, mutate } = useErpData();
@@ -26,205 +29,314 @@ export function ClosingsAndPaymentsWorkspace() {
   const [actualCard, setActualCard] = useState(270);
   const [systemEpay, setSystemEpay] = useState(128.2);
   const [actualEpay, setActualEpay] = useState(128.2);
+
   const [methodFilter, setMethodFilter] = useState<string>("ALL");
+  const [paymentQuery, setPaymentQuery] = useState("");
+
+  const [confirmCreateOpen, setConfirmCreateOpen] = useState(false);
+  const [reviewTargetId, setReviewTargetId] = useState<string | null>(null);
 
   const cashDiff = roundMoney(countedCash - systemCash);
-  const hasVariance =
-    cashDiff !== 0 ||
-    roundMoney(actualCard - systemCard) !== 0 ||
-    roundMoney(actualEpay - systemEpay) !== 0;
+  const cardDiff = roundMoney(actualCard - systemCard);
+  const epayDiff = roundMoney(actualEpay - systemEpay);
+  const hasVariance = cashDiff !== 0 || cardDiff !== 0 || epayDiff !== 0;
 
-  const filteredPayments = salesPayments.filter(
-    (p) => methodFilter === "ALL" || p.payment_method === methodFilter
-  );
+  const fillFromSystemPayments = () => {
+    const storeOrderIds = new Set(
+      orders.filter((o) => o.store_id === storeId).map((o) => o.id)
+    );
+    let cashSum = 0;
+    let cardSum = 0;
+    let epaySum = 0;
+    for (const sp of salesPayments) {
+      if (!storeOrderIds.has(sp.order_id)) continue;
+      const sign = sp.transaction_type === "REFUND" ? -1 : 1;
+      if (sp.payment_method === "CASH") cashSum += sign * sp.amount;
+      else if (sp.payment_method === "CREDIT_CARD") cardSum += sign * sp.amount;
+      else epaySum += sign * sp.amount;
+    }
+    const nextCash = roundMoney(openingCash + cashSum);
+    const nextCard = roundMoney(cardSum);
+    const nextEpay = roundMoney(epaySum);
+    setSystemCash(nextCash);
+    setCountedCash(nextCash);
+    setSystemCard(nextCard);
+    setActualCard(nextCard);
+    setSystemEpay(nextEpay);
+    setActualEpay(nextEpay);
+  };
+
+  const filteredPayments = useMemo(() => {
+    const q = paymentQuery.trim().toLowerCase();
+    return salesPayments.filter((p) => {
+      if (methodFilter !== "ALL" && p.payment_method !== methodFilter) return false;
+      if (!q) return true;
+      const items = orderItems.filter((i) => i.order_id === p.order_id);
+      const prodNames = items
+        .map((i) => products.find((pr) => pr.id === i.product_id)?.name ?? "")
+        .join(" ")
+        .toLowerCase();
+      return (
+        p.id.toLowerCase().includes(q) ||
+        p.order_id.toLowerCase().includes(q) ||
+        (p.transaction_reference ?? "").toLowerCase().includes(q) ||
+        prodNames.includes(q)
+      );
+    });
+  }, [salesPayments, methodFilter, paymentQuery, orderItems, products]);
+
+  const reviewTarget = closings.find((c) => c.id === reviewTargetId);
 
   return (
-    <div className="mx-auto max-w-[1440px] px-4 py-8 sm:px-[4.2%]">
+    <div>
       <NoticeBanner notice={notice} onClose={clearNotice} />
+      <PageHeader
+        title="門市日結與銷售收款"
+        description="核對各門市每日現金、信用卡與電子支付收款金額，完成主管覆核並查閱銷售收款明細。"
+      />
       <FinanceSubNav />
 
       {/* Finance KPIs */}
-      <div className="mb-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="px-card bg-px-ice p-4">
-          <div className="text-xs font-bold text-px-navy">銷售實收累計</div>
-          <div className="mt-1 text-2xl font-bold text-px-navy">
+      <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <div className="px-card p-5">
+          <div className="text-xs font-medium text-slate-500">銷售實收累計</div>
+          <div className="mt-1.5 text-2xl font-bold text-px-navy tabular-nums">
             {formatNtd(snapshot?.kpis.total_sales_collected ?? 0)}
           </div>
-          <div className="mt-1 text-xs text-neutral-600">全通路淨收款金額</div>
+          <div className="mt-1 text-xs text-slate-500">各通路淨收款金額</div>
         </div>
-        <div className="px-card bg-px-mint p-4">
-          <div className="text-xs font-bold">已過帳會計傳票</div>
-          <div className="mt-1 text-2xl font-bold">{snapshot?.kpis.posted_vouchers_count ?? 0} 張</div>
-          <div className="mt-1 text-xs text-neutral-700">借貸平衡正式總帳傳票</div>
+        <div className="px-card p-5">
+          <div className="text-xs font-medium text-slate-500">已過帳會計傳票</div>
+          <div className="mt-1.5 text-2xl font-bold text-slate-900 tabular-nums">
+            {snapshot?.kpis.posted_vouchers_count ?? 0} 張
+          </div>
+          <div className="mt-1 text-xs text-slate-500">已完成借貸平衡檢核</div>
         </div>
-        <div className="px-card bg-px-yellow p-4">
-          <div className="text-xs font-bold">待覆核門市日結</div>
-          <div className="mt-1 text-2xl font-bold">{snapshot?.kpis.pending_closings_count ?? 0} 筆</div>
-          <div className="mt-1 text-xs text-neutral-700">需主管覆核之現金短溢帳</div>
+        <div className="px-card p-5">
+          <div className="text-xs font-medium text-slate-500">待覆核門市日結</div>
+          <div className="mt-1.5 text-2xl font-bold text-amber-700 tabular-nums">
+            {snapshot?.kpis.pending_closings_count ?? 0} 筆
+          </div>
+          <div className="mt-1 text-xs text-slate-500">需主管確認之日結差異</div>
         </div>
-        <div className="px-card bg-px-blush p-4">
-          <div className="text-xs font-bold text-px-red">應付帳款未付餘額</div>
-          <div className="mt-1 text-2xl font-bold text-px-red">
+        <div className="px-card p-5">
+          <div className="text-xs font-medium text-slate-500">應付帳款未付餘額</div>
+          <div className="mt-1.5 text-2xl font-bold text-rose-700 tabular-nums">
             {formatNtd(snapshot?.kpis.total_ap_outstanding ?? 0)}
           </div>
-          <div className="mt-1 text-xs text-neutral-700">供應商待沖銷貨款餘額</div>
+          <div className="mt-1 text-xs text-slate-500">供應商待沖銷貨款餘額</div>
         </div>
       </div>
 
       {/* Store Daily Closing Form + List */}
-      <div className="grid gap-6 lg:grid-cols-[0.9fr_1.1fr]">
+      <div className="grid gap-6 xl:grid-cols-[0.95fr_1.05fr]">
         <section className="px-card p-6">
-          <div className="px-section-label text-px-navy font-bold">01 / DAILY CLOSING</div>
-          <h2 className="mt-1 text-xl font-bold">新增門市日結對帳</h2>
-          <p className="mt-1 text-xs text-neutral-600">
-            核對門市期初備用金、系統應有金額與實際清點金額，存在差額時自動轉入主管待覆核。
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-bold text-slate-900">新增門市日結對帳</h2>
+              <p className="mt-0.5 text-xs text-slate-500">
+                核對期初備用金、系統應有金額與實際清點金額；若存在差額將進入主管待覆核。
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={fillFromSystemPayments}
+              className="px-btn text-xs"
+            >
+              帶入系統收款
+            </button>
+          </div>
 
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              void mutate("/api/finance", {
-                action: "create_closing",
-                payload: {
-                  store_id: storeId,
-                  business_date: businessDate,
-                  opening_cash_amount: Number(openingCash),
-                  system_cash_amount: Number(systemCash),
-                  counted_cash_amount: Number(countedCash),
-                  system_card_amount: Number(systemCard),
-                  actual_card_amount: Number(actualCard),
-                  system_e_payment_amount: Number(systemEpay),
-                  actual_e_payment_amount: Number(actualEpay),
-                  closed_by: "EMP-003",
-                },
-              });
+              setConfirmCreateOpen(true);
             }}
-            className="mt-4 space-y-3 text-xs"
+            className="mt-4 space-y-4 text-sm"
           >
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid gap-3 sm:grid-cols-2">
               <div>
-                <label className="mb-1 block font-bold">門市</label>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">門市</label>
                 <select value={storeId} onChange={(e) => setStoreId(e.target.value)} className="px-input">
                   <option value="STORE-TPE-001">{getStoreLabel("STORE-TPE-001")}</option>
                   <option value="STORE-TPE-002">{getStoreLabel("STORE-TPE-002")}</option>
                 </select>
               </div>
               <div>
-                <label className="mb-1 block font-bold">營業日期</label>
-                <input type="date" value={businessDate} onChange={(e) => setBusinessDate(e.target.value)} className="px-input" />
+                <label className="mb-1 block text-xs font-semibold text-slate-700">營業日期</label>
+                <input
+                  type="date"
+                  value={businessDate}
+                  onChange={(e) => setBusinessDate(e.target.value)}
+                  className="px-input"
+                  required
+                />
               </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid gap-3 sm:grid-cols-3">
               <div>
-                <label className="mb-1 block font-bold">期初備用金</label>
-                <input type="number" step="0.01" value={openingCash} onChange={(e) => setOpeningCash(Number(e.target.value))} className="px-input" />
+                <label className="mb-1 block text-xs font-semibold text-slate-700">期初備用金</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min={0}
+                  value={openingCash}
+                  onChange={(e) => setOpeningCash(Number(e.target.value))}
+                  className="px-input tabular-nums"
+                />
               </div>
               <div>
-                <label className="mb-1 block font-bold">系統應有現金</label>
-                <input type="number" step="0.01" value={systemCash} onChange={(e) => setSystemCash(Number(e.target.value))} className="px-input" />
+                <label className="mb-1 block text-xs font-semibold text-slate-700">系統應有現金</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min={0}
+                  value={systemCash}
+                  onChange={(e) => setSystemCash(Number(e.target.value))}
+                  className="px-input tabular-nums"
+                />
               </div>
               <div>
-                <label className="mb-1 block font-bold">實際清點現金</label>
-                <input type="number" step="0.01" value={countedCash} onChange={(e) => setCountedCash(Number(e.target.value))} className="px-input" />
+                <label className="mb-1 block text-xs font-semibold text-slate-700">實際清點現金</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min={0}
+                  value={countedCash}
+                  onChange={(e) => setCountedCash(Number(e.target.value))}
+                  className="px-input tabular-nums"
+                />
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="mb-1 block font-bold">系統 / 實刷 信用卡</label>
-                <div className="grid grid-cols-2 gap-1.5">
-                  <input type="number" step="0.01" value={systemCard} onChange={(e) => setSystemCard(Number(e.target.value))} className="px-input" />
-                  <input type="number" step="0.01" value={actualCard} onChange={(e) => setActualCard(Number(e.target.value))} className="px-input" />
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                <div className="mb-2 text-xs font-semibold text-slate-700">信用卡對帳</div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="mb-1 block text-[11px] text-slate-500">系統金額</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min={0}
+                      value={systemCard}
+                      onChange={(e) => setSystemCard(Number(e.target.value))}
+                      className="px-input tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-slate-500">實際請款</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min={0}
+                      value={actualCard}
+                      onChange={(e) => setActualCard(Number(e.target.value))}
+                      className="px-input tabular-nums"
+                    />
+                  </div>
                 </div>
               </div>
-              <div>
-                <label className="mb-1 block font-bold">系統 / 對帳 PX Pay</label>
-                <div className="grid grid-cols-2 gap-1.5">
-                  <input type="number" step="0.01" value={systemEpay} onChange={(e) => setSystemEpay(Number(e.target.value))} className="px-input" />
-                  <input type="number" step="0.01" value={actualEpay} onChange={(e) => setActualEpay(Number(e.target.value))} className="px-input" />
+
+              <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                <div className="mb-2 text-xs font-semibold text-slate-700">電子支付對帳</div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="mb-1 block text-[11px] text-slate-500">系統金額</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min={0}
+                      value={systemEpay}
+                      onChange={(e) => setSystemEpay(Number(e.target.value))}
+                      className="px-input tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-slate-500">實際入帳</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min={0}
+                      value={actualEpay}
+                      onChange={(e) => setActualEpay(Number(e.target.value))}
+                      className="px-input tabular-nums"
+                    />
+                  </div>
                 </div>
               </div>
             </div>
 
             <div
-              className={`flex items-center justify-between rounded-xl border border-px-ink px-4 py-2.5 font-bold ${
-                hasVariance ? "bg-px-yellow" : "bg-px-mint"
+              className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-4 py-3 text-sm font-semibold ${
+                hasVariance
+                  ? "border-amber-200 bg-amber-50 text-amber-900"
+                  : "border-emerald-200 bg-emerald-50 text-emerald-900"
               }`}
             >
-              <span>現金短溢額：{formatNtd(cashDiff)}</span>
-              <span className="text-[11px]">
-                {hasVariance ? "存在差異 → 轉入主管覆核" : "帳實相符 → 自動結帳並立傳票"}
+              <span className="tabular-nums">現金短溢額：{formatNtd(cashDiff)}</span>
+              <span className="text-xs">
+                {hasVariance ? "存在對帳差異，送出後將轉入主管覆核" : "帳實相符，送出後將自動關帳並立傳票"}
               </span>
             </div>
 
             <button type="submit" disabled={busy} className="px-btn px-btn-navy w-full">
-              提交門市日結單 ↗︎
+              提交門市日結單
             </button>
           </form>
         </section>
 
         {/* Daily Closing Table */}
         <section className="px-card overflow-hidden">
-          <div className="border-b-[1.5px] border-px-ink bg-px-paper px-5 py-3.5">
-            <h3 className="font-bold">門市日結與覆核清單</h3>
+          <div className="border-b border-slate-200 bg-slate-50 px-5 py-3.5">
+            <h2 className="text-base font-bold text-slate-900">門市日結與覆核清單</h2>
           </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-px-ink/30 bg-px-ice/60">
+          <div className="px-table-wrap">
+            <table className="w-full min-w-[540px] text-left text-sm">
+              <thead className="border-b border-slate-200 bg-slate-50/70 text-xs text-slate-600">
                 <tr>
-                  <th className="px-4 py-2.5">門市 / 日期</th>
-                  <th className="px-4 py-2.5 text-right">現金(實/系)</th>
-                  <th className="px-4 py-2.5 text-right">短溢差</th>
-                  <th className="px-4 py-2.5 text-right">刷卡+電支</th>
-                  <th className="px-4 py-2.5">日結狀態</th>
+                  <th className="px-4 py-3 font-semibold">門市與營業日期</th>
+                  <th className="px-4 py-3 text-right font-semibold">現金實點 / 系統</th>
+                  <th className="px-4 py-3 text-right font-semibold">短溢差</th>
+                  <th className="px-4 py-3 text-right font-semibold">刷卡與電支</th>
+                  <th className="px-4 py-3 font-semibold">狀態與作業</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-neutral-200">
+              <tbody className="divide-y divide-slate-100">
                 {closings.map((c) => {
                   const closer = employees.find((e) => e.id === c.closed_by)?.name ?? c.closed_by;
                   return (
-                    <tr key={c.id} className="hover:bg-px-paper/50">
+                    <tr key={c.id} className="hover:bg-slate-50/70">
                       <td className="px-4 py-3">
-                        <div className="font-bold">{getStoreLabel(c.store_id)}</div>
-                        <div className="text-[11px] text-neutral-500">
+                        <div className="font-semibold text-slate-900">{getStoreLabel(c.store_id)}</div>
+                        <div className="text-xs text-slate-500">
                           {c.business_date} · 經手 {closer}
                         </div>
                       </td>
-                      <td className="px-4 py-3 text-right font-mono">
-                        {formatNtd(c.counted_cash_amount)} / {formatNtd(c.system_cash_amount)}
+                      <td className="px-4 py-3 text-right text-xs tabular-nums text-slate-700">
+                        <div>{formatNtd(c.counted_cash_amount)}</div>
+                        <div className="text-slate-400">{formatNtd(c.system_cash_amount)}</div>
                       </td>
                       <td
-                        className={`px-4 py-3 text-right font-mono font-bold ${
-                          c.cash_difference !== 0 ? "text-px-red" : "text-px-ink"
+                        className={`px-4 py-3 text-right font-semibold tabular-nums ${
+                          c.cash_difference !== 0 ? "text-rose-700" : "text-slate-700"
                         }`}
                       >
-                        {c.cash_difference}
+                        {formatNtd(c.cash_difference)}
                       </td>
-                      <td className="px-4 py-3 text-right font-mono">
+                      <td className="px-4 py-3 text-right tabular-nums text-slate-700">
                         {formatNtd(c.actual_card_amount + c.actual_e_payment_amount)}
                       </td>
                       <td className="px-4 py-3">
-                        <div className="flex items-center gap-2">
-                          <span
-                            className={`rounded-full border border-px-ink px-2.5 py-0.5 text-[10px] font-bold ${
-                              c.closing_status === "CLOSED" ? "bg-px-mint" : "bg-px-yellow"
-                            }`}
-                          >
-                            {labelZh(c.closing_status)}
-                          </span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <StatusBadge status={c.closing_status} />
                           {c.closing_status !== "CLOSED" && (
                             <button
                               type="button"
                               disabled={busy}
-                              onClick={() =>
-                                mutate("/api/finance", {
-                                  action: "review_closing",
-                                  id: c.id,
-                                  reviewer_id: "EMP-001",
-                                })
-                              }
-                              className="rounded border border-px-ink bg-px-navy px-2.5 py-1 text-[11px] font-bold text-white"
+                              onClick={() => setReviewTargetId(c.id)}
+                              className="px-btn px-btn-navy !px-2.5 !py-1 text-xs"
                             >
                               覆核入帳
                             </button>
@@ -234,6 +346,13 @@ export function ClosingsAndPaymentsWorkspace() {
                     </tr>
                   );
                 })}
+                {closings.length === 0 && (
+                  <tr>
+                    <td colSpan={5} className="px-4 py-8 text-center text-sm text-slate-500">
+                      尚無門市日結紀錄
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
@@ -241,99 +360,188 @@ export function ClosingsAndPaymentsWorkspace() {
       </div>
 
       {/* Sales Payments with Product Previews */}
-      <section className="px-card mt-8 overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b-[1.5px] border-px-ink bg-px-paper px-5 py-3.5">
+      <section className="px-card mt-6 overflow-hidden">
+        <div className="flex flex-col justify-between gap-3 border-b border-slate-200 bg-slate-50 px-5 py-4 lg:flex-row lg:items-center">
           <div>
-            <span className="px-section-label text-px-navy font-bold">02 / SALES PAYMENTS LEDGER</span>
-            <h2 className="text-lg font-bold">銷售收款與訂單商品對帳明細</h2>
+            <h2 className="text-base font-bold text-slate-900">銷售收款與訂單對帳明細</h2>
+            <p className="mt-0.5 text-xs text-slate-500">
+              共 {filteredPayments.length} 筆收款紀錄
+            </p>
           </div>
-          <div className="flex flex-wrap gap-1.5 text-xs">
-            {[
-              { key: "ALL", text: "全部" },
-              { key: "PX_PAY", text: "PX Pay" },
-              { key: "CREDIT_CARD", text: "信用卡" },
-              { key: "CASH", text: "現金" },
-              { key: "E_PAYMENT", text: "全支付／電支" },
-            ].map((m) => (
-              <button
-                key={m.key}
-                type="button"
-                onClick={() => setMethodFilter(m.key)}
-                className={`rounded-full border border-px-ink px-3 py-1 font-bold ${
-                  methodFilter === m.key ? "bg-px-navy text-white" : "bg-white hover:bg-px-ice"
-                }`}
-              >
-                {m.text}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="search"
+              value={paymentQuery}
+              onChange={(e) => setPaymentQuery(e.target.value)}
+              placeholder="搜尋收款編號、訂單號、交易序號或商品..."
+              className="px-input w-full sm:w-64"
+            />
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                { key: "ALL", text: "全部" },
+                { key: "PX_PAY", text: "PX Pay" },
+                { key: "CREDIT_CARD", text: "信用卡" },
+                { key: "CASH", text: "現金" },
+                { key: "E_PAYMENT", text: "電子支付" },
+              ].map((m) => (
+                <button
+                  key={m.key}
+                  type="button"
+                  onClick={() => setMethodFilter(m.key)}
+                  className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                    methodFilter === m.key
+                      ? "bg-px-navy text-white"
+                      : "border border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
+                  }`}
+                >
+                  {m.text}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="border-b border-px-ink/30 bg-px-ice/60">
+        <div className="px-table-wrap">
+          <table className="w-full min-w-[680px] text-left text-sm">
+            <thead className="border-b border-slate-200 bg-slate-50/70 text-xs text-slate-600">
               <tr>
-                <th className="px-4 py-2.5">收款編號</th>
-                <th className="px-4 py-2.5">關聯訂單與全聯商品</th>
-                <th className="px-4 py-2.5">收款方式</th>
-                <th className="px-4 py-2.5">交易序號</th>
-                <th className="px-4 py-2.5 text-right">金額</th>
-                <th className="px-4 py-2.5">狀態 / 時間</th>
+                <th className="px-4 py-3 font-semibold">收款編號</th>
+                <th className="px-4 py-3 font-semibold">關聯訂單與商品</th>
+                <th className="px-4 py-3 font-semibold">收款方式</th>
+                <th className="px-4 py-3 font-semibold">交易序號</th>
+                <th className="px-4 py-3 text-right font-semibold">金額</th>
+                <th className="px-4 py-3 font-semibold">狀態與時間</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-neutral-200">
+            <tbody className="divide-y divide-slate-100">
               {filteredPayments.map((sp) => {
                 const order = orders.find((o) => o.id === sp.order_id);
                 const items = orderItems.filter((i) => i.order_id === sp.order_id);
                 const firstProd = products.find((p) => p.id === items[0]?.product_id);
                 return (
-                  <tr key={sp.id} className="hover:bg-px-paper/50">
-                    <td className="px-4 py-3 font-mono font-bold text-px-navy">{sp.id}</td>
+                  <tr key={sp.id} className="hover:bg-slate-50/70">
+                    <td className="px-4 py-3 font-mono text-xs font-semibold text-px-navy">
+                      {sp.id}
+                    </td>
                     <td className="px-4 py-3">
-                      <div className="flex items-center gap-2.5">
+                      <div className="flex items-center gap-3">
                         {firstProd && (
                           <Image
                             src={getProductImage(firstProd.id)}
                             alt={firstProd.name}
-                            width={34}
-                            height={34}
-                            className="h-8 w-8 rounded border border-px-ink object-cover"
+                            width={36}
+                            height={36}
+                            className="h-9 w-9 shrink-0 rounded-lg border border-slate-200 object-cover"
                           />
                         )}
-                        <div>
-                          <div className="font-bold">
-                            {firstProd?.name ?? sp.order_id}{" "}
-                            {items.length > 1 ? `等 ${items.length} 項` : ""}
+                        <div className="min-w-0">
+                          <div className="truncate font-semibold text-slate-900">
+                            {firstProd?.name ?? sp.order_id}
+                            {items.length > 1 ? ` 等 ${items.length} 項` : ""}
                           </div>
-                          <div className="text-[11px] text-neutral-500">
-                            {sp.order_id} · {order ? labelZh(order.channel) : "門市 POS"}
+                          <div className="text-xs text-slate-500">
+                            {sp.order_id} · {order ? labelZh(order.channel) : "門市結帳"}
                           </div>
                         </div>
                       </div>
                     </td>
                     <td className="px-4 py-3">
-                      <span className="rounded-full border border-px-ink bg-px-sky px-2.5 py-0.5 text-[10px] font-bold">
-                        {labelZh(sp.payment_method)}
-                      </span>
+                      <StatusBadge status={sp.payment_method} />
                     </td>
-                    <td className="px-4 py-3 font-mono text-neutral-600">{sp.transaction_reference}</td>
-                    <td className="px-4 py-3 text-right font-bold text-px-navy">
+                    <td className="px-4 py-3 font-mono text-xs text-slate-600">
+                      {sp.transaction_reference}
+                    </td>
+                    <td className="px-4 py-3 text-right font-semibold tabular-nums text-px-navy">
                       {sp.transaction_type === "REFUND" ? "-" : ""}
                       {formatNtd(sp.amount)}
                     </td>
                     <td className="px-4 py-3">
-                      <span className="rounded-full border border-px-ink bg-px-mint px-2 py-0.5 text-[10px] font-bold">
-                        {labelZh(sp.payment_status)}
-                      </span>
-                      <div className="mt-0.5 font-mono text-[10px] text-neutral-500">{sp.paid_at}</div>
+                      <StatusBadge status={sp.payment_status} />
+                      <div className="mt-1 font-mono text-[11px] text-slate-500">{sp.paid_at}</div>
                     </td>
                   </tr>
                 );
               })}
+              {filteredPayments.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="px-4 py-8 text-center text-sm text-slate-500">
+                    查無符合條件的收款紀錄
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>
       </section>
+
+      {/* Confirm Create Daily Closing */}
+      <ConfirmDialog
+        open={confirmCreateOpen}
+        title="確認提交門市日結單"
+        description={
+          hasVariance
+            ? "目前清點金額與系統金額存在差異，送出後將進入主管待覆核清單。"
+            : "核對金額與系統一致，送出後將自動完成日結並產生總帳傳票。"
+        }
+        details={[
+          { label: "門市", value: getStoreLabel(storeId) },
+          { label: "營業日期", value: businessDate },
+          { label: "實際清點現金", value: formatNtd(countedCash) },
+          { label: "現金短溢差", value: formatNtd(cashDiff) },
+          { label: "刷卡與電支合計", value: formatNtd(actualCard + actualEpay) },
+        ]}
+        confirmLabel="確認提交"
+        busy={busy}
+        onCancel={() => setConfirmCreateOpen(false)}
+        onConfirm={() => {
+          setConfirmCreateOpen(false);
+          void mutate("/api/finance", {
+            action: "create_closing",
+            payload: {
+              store_id: storeId,
+              business_date: businessDate,
+              opening_cash_amount: Number(openingCash),
+              system_cash_amount: Number(systemCash),
+              counted_cash_amount: Number(countedCash),
+              system_card_amount: Number(systemCard),
+              actual_card_amount: Number(actualCard),
+              system_e_payment_amount: Number(systemEpay),
+              actual_e_payment_amount: Number(actualEpay),
+              closed_by: "EMP-003",
+            },
+          });
+        }}
+      />
+
+      {/* Confirm Review Closing */}
+      <ConfirmDialog
+        open={Boolean(reviewTarget)}
+        title="確認覆核門市日結並入帳"
+        description="覆核確認後，該筆門市日結單將正式結帳並拋轉總帳傳票，完成後無法任意退回。"
+        details={
+          reviewTarget
+            ? [
+                { label: "日結單號", value: reviewTarget.id },
+                { label: "門市", value: getStoreLabel(reviewTarget.store_id) },
+                { label: "營業日期", value: reviewTarget.business_date },
+                { label: "現金短溢差", value: formatNtd(reviewTarget.cash_difference) },
+              ]
+            : undefined
+        }
+        confirmLabel="確認覆核入帳"
+        busy={busy}
+        onCancel={() => setReviewTargetId(null)}
+        onConfirm={() => {
+          if (!reviewTarget) return;
+          const id = reviewTarget.id;
+          setReviewTargetId(null);
+          void mutate("/api/finance", {
+            action: "review_closing",
+            id,
+            reviewer_id: "EMP-001",
+          });
+        }}
+      />
     </div>
   );
 }
