@@ -2,6 +2,9 @@ import { NextResponse } from "next/server";
 import { getFullErpSnapshot } from "@/services/erp.service";
 import {
   createAndApproveStockCount,
+  submitPurchase,
+  approvePurchase,
+  approveStockCount,
   createProduct,
   createPurchaseAndReceive,
   createSupplier,
@@ -28,10 +31,18 @@ export async function POST(req: Request) {
           snapshot: await getFullErpSnapshot(),
         });
       }
+      case "submit_purchase":
+      case "approve_purchase":
+      case "approve_count": {
+        const data = body.action === "submit_purchase" ? await submitPurchase(body.payload)
+          : body.action === "approve_purchase" ? await approvePurchase(body.payload.id)
+          : await approveStockCount(body.payload.id, body.payload.approved_by);
+        return NextResponse.json({ message: `單據 ${data.id} 已更新`, data, snapshot: await getFullErpSnapshot() });
+      }
       case "purchase_receive": {
         const res = await createPurchaseAndReceive(body.payload);
         return NextResponse.json({
-          message: `採購驗收 ${res.receiving.id} 完成（允收 ${res.receiving.accepted_qty}），已入庫並拋轉財務應付帳款與傳票。`,
+          message: `採購驗收 ${res.receiving.id} 完成（允收 ${res.receiving.accepted_qty}），合格品已入庫。`,
           data: res,
           snapshot: await getFullErpSnapshot(),
         });
@@ -47,7 +58,7 @@ export async function POST(req: Request) {
       case "stock_count": {
         const sc = await createAndApproveStockCount(body.payload);
         return NextResponse.json({
-          message: `盤點單 ${sc.id} 已覆核調整庫存，並拋轉財務盤盈虧傳票。`,
+          message: sc.count_status === "PENDING_APPROVAL" ? `盤點單 ${sc.id} 已送審` : `盤點單 ${sc.id} 已覆核`,
           data: sc,
           snapshot: await getFullErpSnapshot(),
         });

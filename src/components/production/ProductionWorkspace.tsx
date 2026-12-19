@@ -19,13 +19,15 @@ export function ProductionWorkspace() {
   const stockCounts = snapshot?.tables.stock_counts ?? [];
   const stockCountItems = snapshot?.tables.stock_count_items ?? [];
 
+  const [purchaseId, setPurchaseId] = useState("");
+  const receivingOrders = purchaseOrders.filter(o => o.store_id === "STORE-TPE-001" && ["APPROVED", "PARTIALLY_RECEIVED"].includes(o.order_status) && snapshot?.tables.purchase_order_items.filter(i => i.purchase_order_id === o.id).length === 1);
   const [supplierId, setSupplierId] = useState("SUP-001");
   const [productId, setProductId] = useState("PROD-MK-002");
   const [orderedQty, setOrderedQty] = useState(50);
   const [acceptedQty, setAcceptedQty] = useState(48);
   const [rejectedQty, setRejectedQty] = useState(2);
   const [unitCost, setUnitCost] = useState(55);
-  const [expiryDate, setExpiryDate] = useState("2026-12-26");
+  const [expiryDate, setExpiryDate] = useState(todayDate());
   const [rejectionReason, setRejectionReason] = useState("外箱微損退回供應商");
 
   const warehouseOptions = useMemo(() => {
@@ -36,7 +38,8 @@ export function ProductionWorkspace() {
         const prod = products.find((p) => p.id === batch?.product_id);
         return { inv, batch, prod };
       })
-      .filter((x) => x.batch && x.prod);
+      .filter((x) => x.batch && x.prod && (!x.batch.expiry_date || x.batch.expiry_date >= todayDate()))
+      .sort((a, b) => (a.batch?.expiry_date ?? "9999").localeCompare(b.batch?.expiry_date ?? "9999"));
   }, [inventory, batches, products]);
 
   const [whInvId, setWhInvId] = useState("");
@@ -57,9 +60,11 @@ export function ProductionWorkspace() {
 
   async function handlePurchaseReceive(e: React.FormEvent) {
     e.preventDefault();
+    if (!purchaseId) return;
     await mutate("/api/production", {
       action: "purchase_receive",
       payload: {
+        purchase_order_id: purchaseId,
         supplier_id: supplierId,
         store_id: "STORE-TPE-001",
         employee_id: "EMP-002",
@@ -97,6 +102,7 @@ export function ProductionWorkspace() {
         store_id: activeScInv.store_id,
         employee_id: "EMP-002",
         approved_by: "EMP-001",
+        submit_only: true,
         inventory_id: activeScInv.id,
         actual_qty: Number(actualQty),
         difference_reason: diffReason || null,
@@ -229,9 +235,24 @@ export function ProductionWorkspace() {
                 ))}
               </select>
             </div>
+            <button type="button" disabled={busy} className="px-btn px-btn-dark w-full" onClick={() => void mutate("/api/production", { action: "submit_purchase", payload: { supplier_id: supplierId, store_id: "STORE-TPE-001", employee_id: "EMP-002", product_id: productId, ordered_qty: orderedQty, unit_cost: unitCost } })}>送出採購單（使用下方數量與單價）</button>
+            {purchaseOrders.filter(o => o.store_id === "STORE-TPE-001" && o.order_status === "SUBMITTED").map(o => (
+              <button key={o.id} type="button" disabled={busy} className="px-btn w-full" onClick={() => void mutate("/api/production", { action: "approve_purchase", payload: { id: o.id } })}>核准採購 {o.id}</button>
+            ))}
+            <label className="block font-bold">已核准採購單
+              <select value={purchaseId} onChange={e => setPurchaseId(e.target.value)} className="px-input">
+                <option value="">請選擇待驗收採購單</option>
+                {receivingOrders.map(o => {
+                  const item = snapshot!.tables.purchase_order_items.find(i => i.purchase_order_id === o.id)!;
+                  const arrived = receivingRecords.filter(r => r.purchase_order_item_id === item.id).reduce((sum,r) => sum + r.received_qty, 0);
+                  return <option key={o.id} value={o.id}>{products.find(p => p.id === item.product_id)?.name} · {o.id} · 尚欠 {item.ordered_qty - arrived} 件</option>;
+                })}
+              </select>
+            </label>
+
             <div className="grid grid-cols-3 gap-2">
               <div>
-                <label className="mb-1 block font-bold">到貨數</label>
+                <label className="mb-1 block font-bold">訂購／本次到貨數</label>
                 <input type="number" min={1} value={orderedQty} onChange={(e) => setOrderedQty(Number(e.target.value))} className="px-input" />
               </div>
               <div>
@@ -259,7 +280,7 @@ export function ProductionWorkspace() {
                 <input type="text" value={rejectionReason} onChange={(e) => setRejectionReason(e.target.value)} className="px-input" />
               </div>
             )}
-            <button type="submit" disabled={busy} className="px-btn px-btn-navy w-full">
+            <button type="submit" disabled={busy || !receivingOrders.some(o => o.id === purchaseId)} className="px-btn px-btn-navy w-full">
               完成驗收並立應付貨款 ↗︎
             </button>
           </form>
@@ -341,11 +362,12 @@ export function ProductionWorkspace() {
               <input type="text" value={diffReason} onChange={(e) => setDiffReason(e.target.value)} className="px-input" />
             </div>
             <button type="submit" disabled={busy || !activeScInv} className="px-btn bg-px-yellow w-full">
-              核准盤點並調帳 ↗︎
+              送出盤點覆核
             </button>
           </form>
 
           <div className="mt-5 border-t border-neutral-200 pt-3 text-xs">
+            {stockCounts.filter(c => c.count_status === "PENDING_APPROVAL").map(c => <button key={c.id} disabled={busy} className="px-btn" onClick={() => void mutate("/api/production", { action: "approve_count", payload: { id: c.id, approved_by: "EMP-001" } })}>覆核 {c.id}</button>)}
             <div className="font-bold">最近採購與盤點（{purchaseOrders.length} 採購 / {stockCounts.length} 盤點）</div>
             <div className="mt-2 space-y-1.5">
               {receivingRecords.slice(0, 2).map((rv) => (
