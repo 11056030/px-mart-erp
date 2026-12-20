@@ -4,35 +4,30 @@ import { roles, defaults, expand } from "../src/lib/policy.ts";
 const demo = process.argv.includes("--demo");
 if (demo && process.env.NODE_ENV === "production")
   throw Error("正式環境禁止示範帳號");
-const ids = [
-  "004",
-  "004",
-  "001",
-  "002",
-  "002",
-  "003",
-  "004",
-  "004",
-  "004",
-  "005",
-  "006",
+const demoAccounts = [
+  ["finance", "004", "finance"],
+  ["hr", "004", "hr"],
+  ["marketing", "004", "marketing"],
+  ["production", "003", "production"],
+  ["production_review", "001", "production"],
+  ["admin", "004", "admin"],
 ];
 const credentials = [];
-const users = (
-  demo ? [...Object.keys(roles), "manager2", "warehouse2"] : ["admin"]
-).map((login, i) => {
-  const salt = randomBytes(16).toString("hex"),
-    p = randomBytes(15).toString("base64url");
-  credentials.push([login, p]);
-  return {
-    login,
-    emp: demo ? "EMP-" + ids[i] : process.env.ADMIN_EMPLOYEE_ID,
-    role: login.replace("2", ""),
-    scope: [1, 6, 7, 8].includes(i) ? ["*"] : [],
-    enabled: true,
-    hash: salt + ":" + scryptSync(p, salt, 64).toString("hex"),
-  };
-});
+const users = (demo ? demoAccounts : [["admin", "", "admin"]]).map(
+  ([login, employee, role]) => {
+    const salt = randomBytes(16).toString("hex"),
+      p = randomBytes(15).toString("base64url");
+    credentials.push([login, p]);
+    return {
+      login,
+      emp: demo ? "EMP-" + employee : process.env.ADMIN_EMPLOYEE_ID,
+      role,
+      scope: ["finance", "hr", "marketing"].includes(role) ? ["*"] : [],
+      enabled: true,
+      hash: salt + ":" + scryptSync(p, salt, 64).toString("hex"),
+    };
+  },
+);
 if (!users[0].emp) throw Error("設定 ADMIN_EMPLOYEE_ID");
 const state = {
   roles: Object.entries(roles).map(([id, name]) => ({

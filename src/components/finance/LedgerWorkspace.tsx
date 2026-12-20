@@ -18,7 +18,7 @@ export function LedgerWorkspace() {
   const lines = useMemo(()=>snapshot?.tables.journal_entry_lines??[],[snapshot]);
 
   const [voucherDate, setVoucherDate] = useState(todayDate());
-  const [periodId, setPeriodId] = useState("");
+  const [periodId, setPeriodId] = useState("AP-2026-12");
   const [description, setDescription] = useState("門市零用金補撥與營運調帳");
   const [debitAcc, setDebitAcc] = useState("COA-5120");
   const [creditAcc, setCreditAcc] = useState("COA-1101");
@@ -38,7 +38,7 @@ export function LedgerWorkspace() {
   const [accountToggleId, setAccountToggleId] = useState<string | null>(null);
 
   const isBalanced = debitAmt > 0 && roundMoney(debitAmt) === roundMoney(creditAmt);
-  const selectedPeriod = periods.find((p) => p.id === periodId) ?? periods.find(x=>x.period_status==="OPEN")??periods[0];
+  const selectedPeriod = periods.find((p) => p.id === periodId) ?? periods[0];
   const isPeriodClosed = selectedPeriod?.period_status === "CLOSED";
 
   const filteredAccounts = useMemo(
@@ -77,9 +77,7 @@ export function LedgerWorkspace() {
         {/* Double-entry Voucher Builder */}
         <section className="px-card p-6">
           <h2 className="text-base font-bold text-slate-900">開立會計傳票</h2>
-          <p className="mt-0.5 text-xs text-slate-500">
-            傳票借貸金額須完全平衡，且所屬會計期間須為「開放中」始可過帳。
-          </p>
+          <p className="mt-0.5 text-xs text-slate-500">借貸平衡且會計期間開放時才能過帳。</p>
 
           <form
             onSubmit={(e) => {
@@ -127,7 +125,7 @@ export function LedgerWorkspace() {
               />
             </div>
 
-            <div className="grid gap-3 rounded-lg border border-slate-200 bg-slate-50/70 p-4 sm:grid-cols-2">
+            <div className="grid gap-3 border-t border-neutral-200 py-3 sm:grid-cols-2">
               <div className="space-y-2">
                 <div className="text-xs font-semibold text-px-navy">借方科目與金額</div>
                 <select value={debitAcc} onChange={(e) => setDebitAcc(e.target.value)} className="px-input">
@@ -197,7 +195,7 @@ export function LedgerWorkspace() {
               disabled={busy || !isBalanced || isPeriodClosed}
               className="px-btn px-btn-navy w-full"
             >
-              建立草稿傳票
+              {u.can("finance.approve") ? "開立並過帳傳票" : "建立草稿傳票"}
             </button>
           </form>
         </section>
@@ -205,15 +203,13 @@ export function LedgerWorkspace() {
         {/* Accounting Periods & Chart of Accounts */}
         <section className="px-card p-6">
           <h2 className="text-base font-bold text-slate-900">會計期間鎖帳控管</h2>
-          <p className="mt-0.5 text-xs text-slate-500">
-            月結關帳後將鎖定該期間所有傳票過帳作業，避免歷史帳務異動。
-          </p>
+          <p className="mt-0.5 text-xs text-slate-500">關帳後，該期間不可再過帳。</p>
 
           <div className="mt-4 space-y-2.5">
             {periods.map((p) => (
               <div
                 key={p.id}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50/70 px-4 py-3"
+                className="flex flex-wrap items-center justify-between gap-3 border-t border-neutral-200 py-3"
               >
                 <div>
                   <div className="text-sm font-bold text-slate-900">
@@ -259,7 +255,7 @@ export function LedgerWorkspace() {
               </select>
             </div>
 
-            <div className="mt-3 max-h-60 overflow-y-auto rounded-lg border border-slate-200">
+            <div className="mt-3 max-h-60 overflow-y-auto border-y border-neutral-200">
               <table className="w-full text-left text-xs">
                 <thead className="sticky top-0 border-b border-slate-200 bg-slate-50 text-slate-600">
                   <tr>
@@ -283,7 +279,7 @@ export function LedgerWorkspace() {
                           type="button"
                           disabled={busy}
                           onClick={() => setAccountToggleId(a.id)}
-                          className={`whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+                          className={`whitespace-nowrap rounded-md border px-2.5 py-0.5 text-[11px] font-semibold ${
                             a.is_active
                               ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
                               : "border-slate-200 bg-slate-100 text-slate-500 hover:bg-slate-200"
@@ -404,7 +400,7 @@ export function LedgerWorkspace() {
                   </div>
                 </div>
 
-                <div className="mt-3 overflow-x-auto rounded-lg border border-slate-200 bg-slate-50/70">
+                <div className="mt-3 overflow-x-auto border-y border-neutral-200 bg-slate-50/70">
                   <table className="w-full min-w-[480px] text-left text-xs">
                     <tbody className="divide-y divide-slate-200/70">
                       {jeLines.map((line) => {
@@ -446,8 +442,8 @@ export function LedgerWorkspace() {
       {/* Confirm Post Voucher */}
       <ConfirmDialog
         open={confirmVoucherOpen}
-        title="確認建立草稿會計傳票"
-        description="請確認借貸科目與金額，儲存後交由其他財務人員核准。"
+        title={u.can("finance.approve") ? "確認開立並過帳會計傳票" : "確認建立草稿會計傳票"}
+        description={u.can("finance.approve") ? "過帳後分錄將正式寫入總帳，請確認借貸科目與金額正確無誤。" : "儲存後交由其他財務人員核准。"}
         details={[
           { label: "傳票日期", value: voucherDate },
           { label: "摘要", value: description },
@@ -460,7 +456,7 @@ export function LedgerWorkspace() {
             value: `${creditAccObj?.account_code ?? ""} ${creditAccObj?.account_name ?? creditAcc} (${formatNtd(creditAmt)})`,
           },
         ]}
-        confirmLabel="儲存草稿"
+        confirmLabel={u.can("finance.approve") ? "確認過帳" : "儲存草稿"}
         busy={busy}
         onCancel={() => setConfirmVoucherOpen(false)}
         onConfirm={() => {
@@ -475,7 +471,7 @@ export function LedgerWorkspace() {
               source_id: null,
               description,
               created_by: u.emp,
-              post_immediately: false,
+              post_immediately: u.can("finance.approve"),
               lines: [
                 {
                   account_id: debitAcc,

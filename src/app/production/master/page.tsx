@@ -169,11 +169,11 @@ export default function ProductionMasterPage() {
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-3">
                         <Image
-                          src={getProductImage(p.id)}
+                          src={getProductImage(p.id,p.name)}
                           alt={p.name}
                           width={34}
                           height={34}
-                          className="h-8 w-8 shrink-0 rounded-lg border border-slate-200 bg-white object-cover"
+                          className="h-8 w-8 shrink-0 rounded-lg border border-slate-200 bg-white object-contain"
                         />
                         <button onClick={() => view(p)}>{p.name}</button>
                       </div>

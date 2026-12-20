@@ -5,7 +5,7 @@ import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { getPool, isMysqlEnabled } from "./mysql";
 import { readDb } from "./db";
-import { allowed, Identity, labels, ops } from "./policy";
+import { allowed, Identity, labels, ops, roles } from "./policy";
 type User = {
   login: string;
   emp: string;
@@ -176,7 +176,7 @@ export async function secure(
         login: user.login,
         emp: emp.id,
         name: emp.name,
-        title: role.name,
+        title: roles[role.id] ?? role.name,
         permissions: role.permissions,
         stores,
         store: stores.includes(session.store)
@@ -247,17 +247,9 @@ export async function secure(
             return fail("請檢查權限");
           const r = s.roles.find((x) => x.id === b.id);
           if (r?.id === "admin") return fail("保留系統管理員權限");
-          if (r) {
-            r.permissions = b.permissions;
-            r.name = name;
-            for (const x of s.users.filter((x) => x.role === r.id))
-              revoke(s, x.login);
-          } else
-            s.roles.push({
-              id: randomBytes(8).toString("hex"),
-              name,
-              permissions: b.permissions,
-            });
+          if (!r || name !== (roles[r.id] ?? r.name)) return fail("僅能調整既有角色的權限");
+          r.permissions = b.permissions;
+          for (const x of s.users.filter((x) => x.role === r.id)) revoke(s, x.login);
         } else if (a === "user") {
           const old = s.users.find((x) => x.login === login);
           if (
@@ -299,7 +291,7 @@ export async function secure(
       }
       return NextResponse.json({
         users: s.users.map(({ hash, ...x }) => x),
-        roles: s.roles,
+        roles: s.roles.map(r => ({...r, name: roles[r.id] ?? r.name})),
         logs: s.logs,
         employees: employees.map(({ id, name, store_id }) => ({
           id,

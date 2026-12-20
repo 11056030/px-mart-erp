@@ -175,9 +175,7 @@ export function PayablesAndExpensesWorkspace() {
         {/* Accounts Payable List + Payment Action */}
         <section className="px-card p-6">
           <h2 className="text-base font-bold text-slate-900">供應商應付帳款與付款沖銷</h2>
-          <p className="mt-0.5 text-xs text-slate-500">
-            依累計實付金額與發票總額自動更新餘額與狀態，付款完成後同步產生沖銷傳票。
-          </p>
+          <p className="mt-0.5 text-xs text-slate-500">付款後自動產生沖銷傳票。</p>
 
           <div className="mt-4 space-y-3">
             {payables.map((ap) => {
@@ -191,7 +189,7 @@ export function PayablesAndExpensesWorkspace() {
               return (
                 <div
                   key={ap.id}
-                  className="rounded-lg border border-slate-200 bg-slate-50/60 p-4 text-sm"
+                  className="border-t border-neutral-200 py-3 text-sm"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
@@ -276,9 +274,7 @@ export function PayablesAndExpensesWorkspace() {
         {/* Expense Records */}
         <section className="px-card p-6">
           <h2 className="text-base font-bold text-slate-900">門市與總部營業費用報銷</h2>
-          <p className="mt-0.5 text-xs text-slate-500">
-            提報日常修繕、耗材或營運費用，經主管核准後執行撥款入帳。
-          </p>
+          <p className="mt-0.5 text-xs text-slate-500">主管核准後才可撥款。</p>
 
           <form
             onSubmit={(e) => {
@@ -297,7 +293,7 @@ export function PayablesAndExpensesWorkspace() {
                 },
               });
             }}
-            className="mt-4 space-y-3 rounded-lg border border-slate-200 bg-slate-50/70 p-4"
+            className="mt-4 space-y-3 border-t border-neutral-200 py-3"
           >
             <div className="text-xs font-bold text-slate-800">新增營業費用報銷申請</div>
             <div className="grid gap-2.5 sm:grid-cols-2">
@@ -375,7 +371,7 @@ export function PayablesAndExpensesWorkspace() {
             {filteredExpenses.map((exp) => {
               const submitter = employees.find((e) => e.id === exp.submitted_by)?.name ?? exp.submitted_by;
               return (
-                <div key={exp.id} className="rounded-lg border border-slate-200 bg-white p-3.5 text-sm">
+                <div key={exp.id} className="border-t border-neutral-200 py-3 text-sm">
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="min-w-0">
                       <div className="font-bold text-slate-900">{exp.expense_category}</div>

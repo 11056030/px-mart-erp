@@ -1,16 +1,86 @@
 "use client";
 import Image from "next/image";
-import { useState } from "react";
+import { demoRoles } from "@/lib/demoRoles";
+import "./shortcuts.css";
+import { useState, useEffect } from "react";
 import { auth } from "@/components/Session";
 export default function Login() {
   const [busy, set] = useState(false),
     [msg, say] = useState(""),
     [show, toggle] = useState(false);
+  const [local, enable] = useState(false);
+  useEffect(() => {
+    enable(
+      process.env.NODE_ENV === "development" &&
+        process.env.NEXT_PUBLIC_LOCAL_DEMO === "1" &&
+        location.origin === "http://127.0.0.1:3017",
+    );
+  }, []);
+  async function quick(login: string) {
+    if (busy) return;
+    set(true);
+    say("");
+    try {
+      await auth("login", { login, localDemo: true });
+      location.replace("/");
+    } catch {
+      say("示範登入失敗，請使用員工帳號登入");
+      set(false);
+    }
+  }
   return (
     <main className="login">
       <div className="storefront">
-        <Image priority width={330} height={44} src="/images/pxmart-logo-white.svg" alt="全聯福利中心" />
-        <Image priority width={800} height={650} alt="" src="/images/store.svg" />
+        <Image
+          priority
+          width={330}
+          height={44}
+          src="/images/pxmart-logo-white.svg"
+          alt="全聯福利中心"
+        />
+        {local && (
+          <>
+            <select
+              className="demoPicker"
+              aria-label="選擇示範身分登入"
+              disabled={busy}
+              value=""
+              onChange={(e) => {
+                if (e.target.value) void quick(e.target.value);
+              }}
+            >
+              <option value="" disabled>
+                選擇示範身分登入
+              </option>
+              {demoRoles.map(([id, name]) => (
+                <option key={id} value={id}>
+                  {name}
+                </option>
+              ))}
+            </select>
+            <div className="demoTargets">
+              {demoRoles.map(([id, name, x, y]) => (
+                <button
+                  key={id}
+                  type="button"
+                  aria-label={name + "示範登入"}
+                  disabled={busy}
+                  style={{ left: x + "%", top: y + "%" }}
+                  onClick={() => quick(id)}
+                >
+                  <span>{name}</span>
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+        <Image
+          priority
+          width={800}
+          height={650}
+          alt=""
+          src="/images/store.svg"
+        />
       </div>
       <form
         onSubmit={async (e) => {

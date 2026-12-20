@@ -24,30 +24,20 @@ export const ops: Record<string, string> = {
   export: "匯出",
 };
 export const roles: Record<string, string> = {
+  finance: "財務會計",
+  hr: "人力資源",
+  marketing: "銷售與行銷",
+  production: "生產製造",
   admin: "系統管理員",
-  director: "營運主管",
-  manager: "門市店長",
-  staff: "門市員工",
-  buyer: "採購人員",
-  warehouse: "倉管驗收",
-  marketing: "行銷人員",
-  hr: "人資人員",
-  finance: "財務人員",
 };
 export const defaults: Record<string, string> = {
-  admin: "admin.*",
-  director:
-    "inventory.read inventory.export procure.read count.read sales.read finance.read master.read move.read receive.read",
-  manager:
-    "sales.edit inventory.read inventory.export procure.read procure.approve procure.reject count.read count.approve count.reject receive.read move.read sales.read master.read",
-  staff: "inventory.read sales.read sales.create",
-  buyer:
-    "inventory.read inventory.export procure.read procure.create procure.submit procure.void receive.read master.*",
-  warehouse:
-    "sales.read sales.edit inventory.read procure.read receive.* count.read count.submit move.*",
-  marketing: "sales.read promo.* inventory.read",
-  hr: "hr.* salary.*",
   finance: "finance.* pay.*",
+  hr: "hr.* salary.*",
+  marketing:
+    "sales.read sales.create sales.edit promo.read promo.create promo.edit",
+  production:
+    "inventory.read inventory.export procure.read procure.create procure.submit procure.void procure.approve procure.reject receive.read receive.create move.read move.create count.read count.submit count.approve count.reject master.read master.create master.edit",
+  admin: "admin.*",
 };
 export function expand(s: string) {
   return s

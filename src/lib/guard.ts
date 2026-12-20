@@ -176,7 +176,7 @@ export function operation(
     if (mod === "production" || mod === "marketing") {
       p.store_id = u.store;
       p.employee_id = u.emp;
-      p.reference_date = todayDate();
+      if (mod === "production") p.reference_date = todayDate();
       if (
         (a.endsWith("_purchase") &&
           !["submit_purchase", "save_purchase"].includes(a)) ||
@@ -242,7 +242,7 @@ export function operation(
       )
         return deny();
       delete p.id;
-      p.confirm_immediately = false;
+      if (a === "create_salary" && p.confirm_immediately && !allowed(u, "salary.approve")) return deny();
     } else {
       b.actor_id = b.reviewer_id = u.emp;
       p.actor_id =
@@ -252,27 +252,22 @@ export function operation(
         p.closed_by =
           u.emp;
       p.store_id = u.store;
-      if (a === "create_journal") p.post_immediately = false;
+      if (a === "create_journal" && p.post_immediately && !allowed(u, "finance.approve")) return deny();
       if (
         a === "transition_journal" &&
         !d.journal_entries.some(
           (x) =>
             x.id === p.id &&
-            x.created_by !== u.emp &&
-            ((x.posting_status === "DRAFT" && p.next_status === "APPROVED") ||
-              (x.posting_status === "APPROVED" && p.next_status === "POSTED")),
+            x.created_by !== u.emp,
         )
       )
-        return deny("請由其他人依序核准、過帳");
+        return deny("不可覆核本人或其他門市傳票");
       if (
         a === "transition_expense" &&
         !d.expense_records.some(
           (x) =>
             x.id === p.id &&
-            x.submitted_by !== u.emp &&
-            ((x.expense_status === "PENDING" &&
-              ["APPROVED", "REJECTED"].includes(p.next_status)) ||
-              (x.expense_status === "APPROVED" && p.next_status === "PAID")),
+            x.submitted_by !== u.emp,
         )
       )
         return deny();
@@ -298,11 +293,6 @@ export function operation(
         !d.sales_orders.some((x) => x.id === p.order_id)
       )
         return deny();
-      if (
-        a === "create_ap" &&
-        d.accounts_payable.some((x) => x.invoice_number === p.invoice_number)
-      )
-        return deny("發票號碼重複");
       if (
         a === "create_ap" &&
         (p.purchase_order_id

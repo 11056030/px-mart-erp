@@ -32,7 +32,7 @@ export default function Admin() {
         {["帳號管理", "角色權限", "登入紀錄", "操作紀錄"].map((x, i) => (
           <button
             key={x}
-            className={"px-btn " + (tab === i ? "px-btn-navy" : "")}
+            aria-pressed={tab === i} className={"border-b-2 px-2 py-2 text-sm font-semibold " + (tab === i ? "border-px-navy text-px-navy" : "border-transparent hover:text-px-navy")}
             onClick={() => {
               go(i);
               pick(null);
@@ -46,12 +46,12 @@ export default function Admin() {
       <p role="status">{msg}</p>
       {data && (
         <div className="panel">
-          {tab < 2 && u.can("admin.edit") && (
+          {tab === 0 && u.can("admin.edit") && (
             <button
               className="px-btn mb-4"
               onClick={() => pick({ enabled: true })}
             >
-              ＋ 新增{tab ? "角色" : "帳號"}
+              ＋ 新增帳號
             </button>
           )}
           {edit ? (
@@ -77,7 +77,7 @@ export default function Admin() {
                     <input
                       required
                       className="px-input"
-                      name="name"
+                      name="name" readOnly
                       defaultValue={edit.name}
                     />
                   </label>

@@ -41,7 +41,7 @@ export function PayrollWorkspace() {
       <NoticeBanner notice={notice} onClose={clearNotice} />
       <PageHeader
         title="薪資撥款管理"
-        description="核對人資部門已確認之薪資清冊，執行銀行轉帳或現金發放並自動產生薪資費用傳票。"
+        description="核對人力資源部門已確認之薪資清冊，執行銀行轉帳或現金發放並自動產生薪資費用傳票。"
       />
       <FinanceSubNav />
 
@@ -162,7 +162,7 @@ export function PayrollWorkspace() {
       <ConfirmDialog
         open={Boolean(payTarget)}
         title="確認執行薪資撥款並立傳票"
-        description="撥款後將自動產生薪資費用總帳傳票，並同步更新人資薪資單為已撥款狀態。"
+        description="撥款後將自動產生薪資費用總帳傳票，並同步更新人力資源薪資單為已撥款狀態。"
         details={
           payTarget
             ? [

@@ -1,3 +1,4 @@
+import {pxProduct} from "./pxCatalog";
 export function roundMoney(value: number): number {
   return Math.round(value * 100) / 100;
 }
@@ -39,8 +40,9 @@ export function getStoreLabel(storeId: string | null): string {
   return STORE_DISPLAY_LABELS[storeId] ?? storeId;
 }
 
-export function getProductImage(productId: string): string {
-  return PRODUCT_IMAGE_MAP[productId] ?? "/images/products/fresh-milk.jpg";
+export function getProductImage(productId: string,name=""): string {
+  const item=pxProduct(productId,name);if(item)return item.image;
+  return PRODUCT_IMAGE_MAP[productId] ?? "/images/px-emblem.png";
 }
 
 export function formatNtd(amount: number): string {

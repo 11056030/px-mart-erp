@@ -63,7 +63,7 @@ export async function POST(req: Request) {
           return NextResponse.json({
             message:
               closing.closing_status === "CLOSED"
-                ? `門市日結 ${closing.id} 帳實相符，已自動關帳。`
+                ? `門市日結 ${closing.id} 帳實相符，已自動關帳並過帳傳票。`
                 : `門市日結 ${closing.id} 存在差異（短溢 ${closing.cash_difference}），已進入待覆核 (PENDING_REVIEW)。`,
             data: closing,
           });
@@ -74,7 +74,7 @@ export async function POST(req: Request) {
             body.reviewer_id,
           );
           return NextResponse.json({
-            message: `門市日結 ${closing.id} 已覆核結帳。`,
+            message: `門市日結 ${closing.id} 已覆核結帳並拋轉總帳傳票。`,
             data: closing,
           });
         }

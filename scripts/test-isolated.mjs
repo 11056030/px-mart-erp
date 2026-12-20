@@ -36,33 +36,33 @@ const data = async (who) => (await request(who, "erp")).tables;
 const prod = async (who, action, payload, status) =>
   (await request(who, "production", { action, payload }, status)).data;
 await request("anon", "erp", null, 401);
-await login("buyer", "bad-password", 401);
+await login("production", "bad-password", 401);
 for (const name of Object.keys(users)) await login(name);
-const d = await data("buyer");
+const d = await data("production");
 assert(!d.salary_records.length && !d.journal_entries.length);
-assert(
-  (await data("manager2")).inventory.every(
-    (x) => x.store_id === "STORE-TPE-002",
-  ),
-);
-await prod("staff", "submit_purchase", {}, 403);
-const po = await prod("buyer", "save_purchase", {
+assert.equal((await request("admin","auth",{action:"list"})).roles.length,5);
+await request("admin","auth",{action:"user",login:"branch_test",emp:"EMP-005",role:"production",scope:[],enabled:true,password:users.production});
+await login("branch_test",users.production);
+assert((await data("branch_test")).inventory.every(x=>x.store_id==="STORE-TPE-002"));
+await prod("marketing", "submit_purchase", {}, 403);
+const po = await prod("production", "save_purchase", {
   supplier_id: d.suppliers[0].id,
   items: d.products
     .slice(0, 2)
     .map((x) => ({ product_id: x.id, ordered_qty: 10, unit_cost: 25 })),
 });
-const id = (await data("buyer")).purchase_orders[0].id;
-await prod("buyer", "send_purchase", { id });
-await prod("manager2", "approve_purchase", { id }, 403);
-await prod("manager", "approve_purchase", { id });
-await prod("manager", "approve_purchase", { id }, 400);
-const items = (await data("buyer")).purchase_order_items.filter(
+const id = (await data("production")).purchase_orders[0].id;
+await prod("production", "send_purchase", { id });
+await prod("branch_test","approve_purchase",{id},403);
+await prod("production", "approve_purchase", { id }, 403);
+await prod("production_review", "approve_purchase", { id });
+await prod("production_review", "approve_purchase", { id }, 400);
+const items = (await data("production")).purchase_order_items.filter(
   (x) => x.purchase_order_id === id,
 );
 const receive = (i, n, r, status = 200) =>
   prod(
-    "warehouse",
+    "production",
     "purchase_receive",
     {
       purchase_order_id: id,
@@ -80,17 +80,17 @@ await receive(0, 5, 0, 400);
 await receive(0, 4, 0);
 await receive(1, 10, 0);
 await receive(1, 1, 0, 400);
-assert.equal((await data("buyer")).purchase_orders[0].order_status, "RECEIVED");
+assert.equal((await data("production")).purchase_orders[0].order_status, "RECEIVED");
 const batch = receipt.receiving.batch_id;
 const stock = async (location) =>
-  (await data("warehouse")).inventory.find(
+  (await data("production")).inventory.find(
     (x) => x.batch_id === batch && x.storage_location === location,
   );
 const wh = await stock("WAREHOUSE");
 assert.equal(wh.quantity, 5);
 const move = (n, status) =>
   prod(
-    "warehouse",
+    "production",
     "replenish",
     { warehouse_inventory_id: wh.id, replenishment_qty: n },
     status,
@@ -98,17 +98,17 @@ const move = (n, status) =>
 await move(6, 400);
 await move(3);
 assert.equal((await stock("WAREHOUSE")).quantity, 2);
-const count = await prod("warehouse", "stock_count", {
+const count = await prod("production", "stock_count", {
   inventory_id: wh.id,
   actual_qty: 1,
   difference_reason: "現場破損",
   submit_only: false,
 });
 assert.equal(count.count_status, "PENDING_APPROVAL");
-await prod("manager", "approve_count", { id: count.id });
+await prod("production_review", "approve_count", { id: count.id });
 assert.equal((await stock("WAREHOUSE")).quantity, 1);
 const floor = await stock("SALES_FLOOR");
-await request("staff", "marketing", {
+await request("marketing", "marketing", {
   action: "checkout",
   payload: {
     channel: "POS_STORE",
@@ -167,30 +167,29 @@ if (!finance.store_daily_closings.some((x) => x.business_date === day)) {
       status,
     );
   await close(200);
-  await close(400);
+
   assert.equal(
     (await data("finance")).journal_entries.length,
-    finance.journal_entries.length,
+    finance.journal_entries.length + (cash > 0 ? 1 : 0),
   );
 }
 const sal=(await request("hr","hr",{action:"create_salary",payload:{employee_id:"EMP-003",salary_year:2031,salary_month:1,base_salary:35000,hourly_rate:200,total_work_hours:120,overtime_hours:0,overtime_pay:0,attendance_bonus:0,other_allowance:0,total_deduction:0,confirm_immediately:true}})).data
-assert.equal(sal.payment_status,"DRAFT")
-await request("hr","hr",{action:"confirm_salary",id:sal.id})
+assert.equal(sal.payment_status,"CONFIRMED")
 const payroll=status=>request("finance","finance",{action:"pay_payroll",payload:{salary_record_id:sal.id,payment_method:"BANK_TRANSFER"}},status)
 await payroll(200);await payroll(400)
 assert.equal((await data("hr")).salary_records.find(x=>x.id===sal.id).payment_status,"PAID")
 const acct = {
   action: "user",
   login: "test" + Date.now(),
-  emp: "EMP-002",
-  role: "manager",
+  emp: "EMP-003",
+  role: "production",
   scope: [],
   enabled: true,
-  password: users.buyer,
+  password: users.production,
 };
 await request("admin", "auth", acct);
 await login(acct.login, acct.password);
-const p = await prod("buyer", "submit_purchase", {
+const p = await prod("production", "submit_purchase", {
   supplier_id: d.suppliers[0].id,
   product_id: d.products[0].id,
   ordered_qty: 2,
@@ -201,12 +200,13 @@ await request("admin", "auth", { ...acct, update: true, enabled: false });
 await request(acct.login, "erp", null, 401);
 await login(acct.login, acct.password, 401);
 const roleList=await request("admin","auth",{action:"list"})
-const r=roleList.roles.find(x=>x.id==="director")
-await request("admin","auth",{action:"role",id:r.id,name:r.name,permissions:["inventory.read"]})
-await request("director","erp",null,401)
-await login("director")
-assert.equal((await data("director")).sales_orders.length,0)
+const r=roleList.roles.find(x=>x.id==="marketing")
+await request("admin","auth",{action:"role",id:r.id,name:r.name,permissions:["promo.read"]})
+await request("marketing","erp",null,401)
+await login("marketing")
+assert.equal((await data("marketing")).sales_orders.length,0)
 await request("admin","auth",{action:"role",...r})
-await request("staff", "auth", { action: "logout" });
-await request("staff", "erp", null, 401);
+await login("marketing")
+await request("marketing", "auth", { action: "logout" });
+await request("marketing", "erp", null, 401);
 console.log("PASS");

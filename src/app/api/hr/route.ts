@@ -57,13 +57,13 @@ export async function POST(req: Request) {
         }
         default:
           return NextResponse.json(
-            { error: "未知的人資模組操作" },
+            { error: "未知的人力資源模組操作" },
             { status: 400 },
           );
       }
     } catch (err) {
       return NextResponse.json(
-        { error: err instanceof Error ? err.message : "人資模組處理失敗" },
+        { error: err instanceof Error ? err.message : "人力資源模組處理失敗" },
         { status: 400 },
       );
     }

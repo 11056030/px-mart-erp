@@ -171,11 +171,11 @@ export function ProductionWorkspace() {
                       <div className="flex items-center gap-2.5">
                         {prod && (
                           <Image
-                            src={getProductImage(prod.id)}
+                            src={getProductImage(prod.id,prod.name)}
                             alt={prod.name}
                             width={34}
                             height={34}
-                            className="h-8 w-8 rounded border border-px-ink object-cover"
+                            className="h-8 w-8 rounded border border-px-ink object-contain"
                           />
                         )}
                         <div>

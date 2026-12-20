@@ -3,19 +3,15 @@
 import { useState } from "react";
 import { HrWorkspace } from "@/components/hr/HrWorkspace";
 import PxMartHrWorkspace from "@/components/hr/PxMartHrWorkspace";
-import { PageHeader } from "@/components/ui/PageHeader";
 
 export default function HrPage() {
   const [mode, setMode] = useState<"dashboard" | "db">("db");
 
   return (
     <div>
-      <PageHeader
-        title="人力資源管理"
-        description="管理門市員工技能認證、早晚班排班、收銀支援調度、出勤打卡與月結薪資核算。"
-      />
 
-      <div className="mb-6 flex flex-wrap gap-2 border-b border-slate-200 pb-3">
+
+      <div className="workTabs mb-6">
         <button
           type="button"
           onClick={() => setMode("dashboard")}

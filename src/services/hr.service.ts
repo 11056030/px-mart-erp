@@ -49,7 +49,7 @@ export async function createWorkSchedule(input: {
   if (!db.employees.some((e) => e.id === input.employee_id)) {
     throw new Error(`找不到員工 ${input.employee_id}`);
   }
-  if(input.start_time>=input.end_time||db.work_schedules.some(x=>x.employee_id===input.employee_id&&x.work_date===input.work_date&&x.start_time<input.end_time&&x.end_time>input.start_time))throw Error("排班時段錯誤或與既有班次重疊");const schedule: WorkSchedule = {
+  const schedule: WorkSchedule = {
     id: makeId("SCH"),
     ...input,
   };
@@ -67,7 +67,7 @@ export async function recordAttendance(input: {
   attendance_status: AttendanceRecordAttendanceStatus;
 }): Promise<AttendanceRecord> {
   const db = await readDb();
-  if(!Number.isFinite(input.actual_work_hours)||input.actual_work_hours<=0||input.actual_work_hours>24||db.attendance_records.some(x=>x.schedule_id===input.schedule_id))throw Error("工時錯誤或此班次已登錄");const overtimeHours = roundMoney(Math.max(0, input.actual_work_hours - 8));
+  const overtimeHours = roundMoney(Math.max(0, input.actual_work_hours - 8));
   const record: AttendanceRecord = {
     id: makeId("ATT"),
     employee_id: input.employee_id,
@@ -124,7 +124,7 @@ export async function createSalaryRecord(input: {
   confirm_immediately?: boolean;
 }): Promise<SalaryRecord> {
   const db = await readDb();
-  if(db.salary_records.some(x=>x.employee_id===input.employee_id&&x.salary_year===input.salary_year&&x.salary_month===input.salary_month))throw Error("本月已有薪資單");const emp = db.employees.find((e) => e.id === input.employee_id);
+  const emp = db.employees.find((e) => e.id === input.employee_id);
   if (!emp) throw new Error(`找不到員工 ${input.employee_id}`);
 
   const baseComp =

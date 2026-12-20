@@ -22,13 +22,13 @@ export function ClosingsAndPaymentsWorkspace() {
 
   const [storeId, setStoreId] = useState(u.store);
   const [businessDate, setBusinessDate] = useState(todayDate());
-  const [openingCash, setOpeningCash] = useState(0);
-  const [systemCash, setSystemCash] = useState(0);
-  const [countedCash, setCountedCash] = useState(0);
-  const [systemCard, setSystemCard] = useState(0);
-  const [actualCard, setActualCard] = useState(0);
-  const [systemEpay, setSystemEpay] = useState(0);
-  const [actualEpay, setActualEpay] = useState(0);
+  const [openingCash, setOpeningCash] = useState(10000);
+  const [systemCash, setSystemCash] = useState(11250);
+  const [countedCash, setCountedCash] = useState(11250);
+  const [systemCard, setSystemCard] = useState(270);
+  const [actualCard, setActualCard] = useState(270);
+  const [systemEpay, setSystemEpay] = useState(128.2);
+  const [actualEpay, setActualEpay] = useState(128.2);
 
   const [methodFilter, setMethodFilter] = useState<string>("ALL");
   const [paymentQuery, setPaymentQuery] = useState("");
@@ -49,7 +49,7 @@ export function ClosingsAndPaymentsWorkspace() {
     let cardSum = 0;
     let epaySum = 0;
     for (const sp of salesPayments) {
-      if (sp.payment_status!=="SUCCESS"||!sp.paid_at.startsWith(businessDate)||!storeOrderIds.has(sp.order_id)) continue;
+      if (!storeOrderIds.has(sp.order_id)) continue;
       const sign = sp.transaction_type === "REFUND" ? -1 : 1;
       if (sp.payment_method === "CASH") cashSum += sign * sp.amount;
       else if (sp.payment_method === "CREDIT_CARD") cardSum += sign * sp.amount;
@@ -96,36 +96,11 @@ export function ClosingsAndPaymentsWorkspace() {
       />
       <FinanceSubNav />
 
-      {/* Finance KPIs */}
-      <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <div className="px-card p-5">
-          <div className="text-xs font-medium text-slate-500">銷售實收累計</div>
-          <div className="mt-1.5 text-2xl font-bold text-px-navy tabular-nums">
-            {formatNtd(snapshot?.kpis.total_sales_collected ?? 0)}
-          </div>
-          <div className="mt-1 text-xs text-slate-500">各通路淨收款金額</div>
-        </div>
-        <div className="px-card p-5">
-          <div className="text-xs font-medium text-slate-500">已過帳會計傳票</div>
-          <div className="mt-1.5 text-2xl font-bold text-slate-900 tabular-nums">
-            {snapshot?.kpis.posted_vouchers_count ?? 0} 張
-          </div>
-          <div className="mt-1 text-xs text-slate-500">已完成借貸平衡檢核</div>
-        </div>
-        <div className="px-card p-5">
-          <div className="text-xs font-medium text-slate-500">待覆核門市日結</div>
-          <div className="mt-1.5 text-2xl font-bold text-amber-700 tabular-nums">
-            {snapshot?.kpis.pending_closings_count ?? 0} 筆
-          </div>
-          <div className="mt-1 text-xs text-slate-500">需主管確認之日結差異</div>
-        </div>
-        <div className="px-card p-5">
-          <div className="text-xs font-medium text-slate-500">應付帳款未付餘額</div>
-          <div className="mt-1.5 text-2xl font-bold text-rose-700 tabular-nums">
-            {formatNtd(snapshot?.kpis.total_ap_outstanding ?? 0)}
-          </div>
-          <div className="mt-1 text-xs text-slate-500">供應商待沖銷貨款餘額</div>
-        </div>
+      <div role="group" aria-label="財務摘要" className="mb-6 flex flex-wrap gap-x-6 gap-y-1 text-sm text-neutral-600 tabular-nums">
+        <span>銷售實收 <strong className="text-px-ink">{formatNtd(snapshot?.kpis.total_sales_collected ?? 0)}</strong></span>
+        <span>已過帳傳票 <strong className="text-px-ink">{snapshot?.kpis.posted_vouchers_count ?? 0} 張</strong></span>
+        <span>待覆核日結 <strong className="text-px-ink">{snapshot?.kpis.pending_closings_count ?? 0} 筆</strong></span>
+        <span>應付未付餘額 <strong className="text-px-ink">{formatNtd(snapshot?.kpis.total_ap_outstanding ?? 0)}</strong></span>
       </div>
 
       {/* Store Daily Closing Form + List */}
@@ -134,9 +109,7 @@ export function ClosingsAndPaymentsWorkspace() {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-base font-bold text-slate-900">新增門市日結對帳</h2>
-              <p className="mt-0.5 text-xs text-slate-500">
-                核對期初備用金、系統應有金額與實際清點金額；若存在差額將進入主管待覆核。
-              </p>
+              <p className="mt-0.5 text-xs text-slate-500">現金有差額時須由主管覆核。</p>
             </div>
             <button
               type="button"
@@ -210,7 +183,7 @@ export function ClosingsAndPaymentsWorkspace() {
             </div>
 
             <div className="grid gap-3 sm:grid-cols-2">
-              <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+              <div className="border-t border-neutral-200 py-3">
                 <div className="mb-2 text-xs font-semibold text-slate-700">信用卡對帳</div>
                 <div className="grid grid-cols-2 gap-2">
                   <div>
@@ -238,7 +211,7 @@ export function ClosingsAndPaymentsWorkspace() {
                 </div>
               </div>
 
-              <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+              <div className="border-t border-neutral-200 py-3">
                 <div className="mb-2 text-xs font-semibold text-slate-700">電子支付對帳</div>
                 <div className="grid grid-cols-2 gap-2">
                   <div>
@@ -276,7 +249,7 @@ export function ClosingsAndPaymentsWorkspace() {
             >
               <span className="tabular-nums">現金短溢額：{formatNtd(cashDiff)}</span>
               <span className="text-xs">
-                {hasVariance ? "存在對帳差異，送出後將轉入主管覆核" : "帳實相符，送出後將自動關帳"}
+                {hasVariance ? "存在對帳差異，送出後將轉入主管覆核" : "帳實相符，送出後將自動關帳並立傳票"}
               </span>
             </div>
 
@@ -426,11 +399,11 @@ export function ClosingsAndPaymentsWorkspace() {
                       <div className="flex items-center gap-3">
                         {firstProd && (
                           <Image
-                            src={getProductImage(firstProd.id)}
+                            src={getProductImage(firstProd.id,firstProd.name)}
                             alt={firstProd.name}
                             width={36}
                             height={36}
-                            className="h-9 w-9 shrink-0 rounded-lg border border-slate-200 object-cover"
+                            className="h-9 w-9 shrink-0 rounded-lg border border-slate-200 object-contain"
                           />
                         )}
                         <div className="min-w-0">
@@ -480,7 +453,7 @@ export function ClosingsAndPaymentsWorkspace() {
         description={
           hasVariance
             ? "目前清點金額與系統金額存在差異，送出後將進入主管待覆核清單。"
-            : "核對金額與系統一致，送出後將自動完成日結，銷售收款已逐筆入帳。"
+            : "核對金額與系統一致，送出後將自動完成日結並產生總帳傳票。"
         }
         details={[
           { label: "門市", value: getStoreLabel(storeId) },
@@ -516,7 +489,7 @@ export function ClosingsAndPaymentsWorkspace() {
       <ConfirmDialog
         open={Boolean(reviewTarget)}
         title="確認覆核門市日結並入帳"
-        description="覆核確認後，該筆門市日結單將正式結帳，完成後無法任意退回。"
+        description="覆核確認後，該筆門市日結單將正式結帳並拋轉總帳傳票，完成後無法任意退回。"
         details={
           reviewTarget
             ? [

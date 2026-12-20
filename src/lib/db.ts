@@ -1,6 +1,6 @@
 import fs from "fs";
 import path from "path";
-import { isMysqlEnabled, readAllFromMysql, writeChanges } from "@/lib/mysql";
+import { isMysqlEnabled, readAllFromMysql, writeAllToMysql } from "@/lib/mysql";
 import type { ErpTableMap, ErpTableName } from "@/types/erp";
 
 export type ErpDatabase = {
@@ -19,12 +19,9 @@ function ensureRuntimeDb(): void {
   }
 }
 
-const originals = new WeakMap<ErpDatabase, ErpDatabase>();
 export async function readDb(): Promise<ErpDatabase> {
   if (isMysqlEnabled()) {
-    const data = await readAllFromMysql();
-    originals.set(data, structuredClone(data));
-    return data;
+    return readAllFromMysql();
   }
   ensureRuntimeDb();
   const raw = fs.readFileSync(RUNTIME_DB_PATH, "utf-8");
@@ -33,9 +30,7 @@ export async function readDb(): Promise<ErpDatabase> {
 
 export async function writeDb(data: ErpDatabase): Promise<void> {
   if (isMysqlEnabled()) {
-    const prior = originals.get(data);
-    if (!prior) throw Error("缺少原始快照");
-    await writeChanges(data, prior);
+    await writeAllToMysql(data);
     return;
   }
   fs.writeFileSync(RUNTIME_DB_PATH + ".tmp", JSON.stringify(data, null, 2));

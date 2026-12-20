@@ -134,9 +134,7 @@ export default function ProductionOperationsPage() {
           <h2 className="text-base font-bold text-slate-900">
             倉庫至賣場補貨調撥
           </h2>
-          <p className="mt-1 text-xs text-slate-500">
-            依效期由近至遠排列可用批號，已過期批號自動排除，調撥數量不可超過倉庫現有庫存。
-          </p>
+          <p className="mt-1 text-xs text-slate-500">按效期排序，排除過期批號。調撥量不可超過倉庫庫存。</p>
 
           {activeWh && repQty <= activeWh.inv.quantity && (
             <p className="my-3 text-sm ink">
@@ -237,9 +235,7 @@ export default function ProductionOperationsPage() {
           <h2 className="text-base font-bold text-slate-900">
             門市庫存盤點送審與覆核
           </h2>
-          <p className="mt-1 text-xs text-slate-500">
-            門市人員送出盤點單後進入待覆核狀態，經主管核准後即修正帳面庫存並拋轉盤盈虧傳票。
-          </p>
+          <p className="mt-1 text-xs text-slate-500">主管核准後才會更新庫存並產生盤盈虧傳票。</p>
 
           <form
             onSubmit={(e) => {

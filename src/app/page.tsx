@@ -100,26 +100,34 @@ export default function Home() {
   return (
     <>
       <div className="tools">
-        <h1 className="mr-auto">工作首頁</h1>
-        <span className="sub">
+        <span className="sub mr-auto">
           {getStoreLabel(u.store)}　{t.replaceAll("-", "/")}
         </span>
       </div>
       {!!metrics.length && (
-        <div className="panel metrics">
+        <div
+          role="group"
+          aria-label="營運摘要"
+          className="mb-6 flex flex-wrap gap-x-6 gap-y-1 text-sm text-neutral-600 tabular-nums"
+        >
           {metrics.map(([label, n, url]) => (
-            <Link key={label} href={url}>
-              {label}
-              <b>{n}</b>
+            <Link
+              key={label}
+              href={url}
+              className="hover:underline underline-offset-4"
+            >
+              {label} <strong className="text-px-ink">{n}</strong>
             </Link>
           ))}
         </div>
       )}
-      <div className="split">
-        <section className="panel">
-          <h2>
-            待處理事項　<span className="ink">{jobs.length}</span>
-          </h2>
+      <div className={jobs.length || (!sales.length && d.sales_orders.length) ? "split" : "grid gap-4"}>
+        <section className={jobs.length ? "panel" : "min-w-0 py-2"}>
+          {jobs.length ? (
+            <h2>待處理單據（{jobs.length}）</h2>
+          ) : (
+            <p className="text-sm text-neutral-600">目前沒有待處理的單據</p>
+          )}
           {jobs.map(([n, v, l]) => (
             <Link className="rowline" href={l} key={v}>
               <strong>{n}</strong>
@@ -127,7 +135,7 @@ export default function Home() {
               <span className="ink">查看 ›</span>
             </Link>
           ))}
-          {!jobs.length && <p className="sub my-6">目前沒有待處理的單據</p>}
+
           {!jobs.length && sales.length === 0 && d.sales_orders.length > 0 && (
             <div className="mt-6">
               <h2>近期交易</h2>
@@ -144,15 +152,22 @@ export default function Home() {
                 ))}
             </div>
           )}
-          <div className="tools mt-6">
+          <nav
+            aria-label="常用作業"
+            className="mt-4 flex flex-wrap gap-x-6 gap-y-3 border-t border-neutral-300 pt-4"
+          >
             {Object.entries(pages)
-              .filter(([l]) => l !== "/" && access(u, l))
+              .filter(([l]) => l !== "/" && l !== "/profile" && access(u, l))
               .map(([l, v]) => (
-                <Link key={l} className="px-btn" href={l}>
+                <Link
+                  key={l}
+                  className="text-sm font-semibold text-px-navy underline-offset-4 hover:underline"
+                  href={l}
+                >
                   {v[0]}
                 </Link>
               ))}
-          </div>
+          </nav>
         </section>
         <section className="panel">
           <h2>{u.can("inventory.read") ? "效期提醒" : "我的帳號"}</h2>
