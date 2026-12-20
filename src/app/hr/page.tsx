@@ -6,7 +6,7 @@ import PxMartHrWorkspace from "@/components/hr/PxMartHrWorkspace";
 import { PageHeader } from "@/components/ui/PageHeader";
 
 export default function HrPage() {
-  const [mode, setMode] = useState<"dashboard" | "db">("dashboard");
+  const [mode, setMode] = useState<"dashboard" | "db">("db");
 
   return (
     <div>
@@ -25,7 +25,7 @@ export default function HrPage() {
               : "border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900"
           }`}
         >
-          門市排班與支援看板
+          排班規劃（僅供試算）
         </button>
         <button
           type="button"
@@ -36,7 +36,7 @@ export default function HrPage() {
               : "border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900"
           }`}
         >
-          出勤打卡與薪資核算
+          人事、出勤與薪資
         </button>
       </div>
 

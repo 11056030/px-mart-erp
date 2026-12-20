@@ -1,4 +1,4 @@
-"use client";
+"use client";import {useUser} from "@/components/Session"
 
 import { useMemo, useState } from "react";
 import { useErpData } from "@/hooks/useErpData";
@@ -10,15 +10,15 @@ import { StatusBadge } from "@/components/ui/StatusBadge";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 
 export function LedgerWorkspace() {
-  const { snapshot, busy, notice, clearNotice, mutate } = useErpData();
+  const u=useUser();const { snapshot, busy, notice, clearNotice, mutate } = useErpData();
 
-  const accounts = snapshot?.tables.chart_of_accounts ?? [];
-  const periods = snapshot?.tables.accounting_periods ?? [];
-  const entries = snapshot?.tables.journal_entries ?? [];
-  const lines = snapshot?.tables.journal_entry_lines ?? [];
+  const accounts = useMemo(()=>snapshot?.tables.chart_of_accounts??[],[snapshot]);
+  const periods = useMemo(()=>snapshot?.tables.accounting_periods??[],[snapshot]);
+  const entries = useMemo(()=>snapshot?.tables.journal_entries??[],[snapshot]);
+  const lines = useMemo(()=>snapshot?.tables.journal_entry_lines??[],[snapshot]);
 
   const [voucherDate, setVoucherDate] = useState(todayDate());
-  const [periodId, setPeriodId] = useState("AP-2026-12");
+  const [periodId, setPeriodId] = useState("");
   const [description, setDescription] = useState("門市零用金補撥與營運調帳");
   const [debitAcc, setDebitAcc] = useState("COA-5120");
   const [creditAcc, setCreditAcc] = useState("COA-1101");
@@ -38,7 +38,7 @@ export function LedgerWorkspace() {
   const [accountToggleId, setAccountToggleId] = useState<string | null>(null);
 
   const isBalanced = debitAmt > 0 && roundMoney(debitAmt) === roundMoney(creditAmt);
-  const selectedPeriod = periods.find((p) => p.id === periodId) ?? periods[0];
+  const selectedPeriod = periods.find((p) => p.id === periodId) ?? periods.find(x=>x.period_status==="OPEN")??periods[0];
   const isPeriodClosed = selectedPeriod?.period_status === "CLOSED";
 
   const filteredAccounts = useMemo(
@@ -197,7 +197,7 @@ export function LedgerWorkspace() {
               disabled={busy || !isBalanced || isPeriodClosed}
               className="px-btn px-btn-navy w-full"
             >
-              開立並過帳傳票
+              建立草稿傳票
             </button>
           </form>
         </section>
@@ -396,7 +396,7 @@ export function LedgerWorkspace() {
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-mono text-sm font-bold text-px-navy">{je.voucher_no}</span>
                     <StatusBadge status={je.source_type} />
-                    <StatusBadge status={je.posting_status} />
+                    <StatusBadge status={je.posting_status} />{u.can("finance.approve")&&je.created_by!==u.emp&&["DRAFT","APPROVED"].includes(je.posting_status)&&<button disabled={busy} className="px-btn" onClick={()=>mutate("/api/finance",{action:"transition_journal",payload:{id:je.id,next_status:je.posting_status==="DRAFT"?"APPROVED":"POSTED"}})}>{je.posting_status==="DRAFT"?"核准":"過帳"}</button>}
                     <span className="text-sm font-semibold text-slate-900">{je.description}</span>
                   </div>
                   <div className="font-mono text-xs text-slate-500 tabular-nums">
@@ -446,8 +446,8 @@ export function LedgerWorkspace() {
       {/* Confirm Post Voucher */}
       <ConfirmDialog
         open={confirmVoucherOpen}
-        title="確認開立並過帳會計傳票"
-        description="過帳後分錄將正式寫入總帳，請確認借貸科目與金額正確無誤。"
+        title="確認建立草稿會計傳票"
+        description="請確認借貸科目與金額，儲存後交由其他財務人員核准。"
         details={[
           { label: "傳票日期", value: voucherDate },
           { label: "摘要", value: description },
@@ -460,7 +460,7 @@ export function LedgerWorkspace() {
             value: `${creditAccObj?.account_code ?? ""} ${creditAccObj?.account_name ?? creditAcc} (${formatNtd(creditAmt)})`,
           },
         ]}
-        confirmLabel="確認過帳"
+        confirmLabel="儲存草稿"
         busy={busy}
         onCancel={() => setConfirmVoucherOpen(false)}
         onConfirm={() => {
@@ -470,12 +470,12 @@ export function LedgerWorkspace() {
             payload: {
               voucher_date: voucherDate,
               accounting_period_id: selectedPeriod?.id ?? periodId,
-              store_id: "STORE-TPE-001",
+              store_id:u.store,
               source_type: "MANUAL",
               source_id: null,
               description,
-              created_by: "EMP-004",
-              post_immediately: true,
+              created_by: u.emp,
+              post_immediately: false,
               lines: [
                 {
                   account_id: debitAcc,
@@ -526,7 +526,7 @@ export function LedgerWorkspace() {
           if (!periodToggleTarget) return;
           const id = periodToggleTarget.id;
           setPeriodToggleId(null);
-          void mutate("/api/finance", { action: "toggle_period", id, actor_id: "EMP-004" });
+          void mutate("/api/finance", { action: "toggle_period", id, actor_id: u.emp });
         }}
       />
 

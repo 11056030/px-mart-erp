@@ -10,7 +10,7 @@ const CATALOG_PATH = path.join(
   "skills",
   "px-mart-erp-copilot",
   "references",
-  "schema-catalog.json"
+  "schema-catalog.json",
 );
 
 let pool: Pool | null = null;
@@ -20,13 +20,22 @@ let cachedDateTypes: Map<string, Map<string, string>> | null = null;
 
 function loadCatalogMeta() {
   if (cachedOrder && cachedBooleans && cachedDateTypes) {
-    return { order: cachedOrder, booleans: cachedBooleans, dateTypes: cachedDateTypes };
+    return {
+      order: cachedOrder,
+      booleans: cachedBooleans,
+      dateTypes: cachedDateTypes,
+    };
   }
   const catalog = JSON.parse(fs.readFileSync(CATALOG_PATH, "utf-8")) as {
     ddl_creation_order: ErpTableName[];
     modules: Record<
       string,
-      { tables: Record<string, { columns: Array<{ name: string; sql_type: string }> }> }
+      {
+        tables: Record<
+          string,
+          { columns: Array<{ name: string; sql_type: string }> }
+        >;
+      }
     >;
   };
   cachedOrder = catalog.ddl_creation_order;
@@ -38,7 +47,11 @@ function loadCatalogMeta() {
       const dtMap = new Map<string, string>();
       for (const col of tdata.columns) {
         if (col.sql_type === "BOOLEAN") boolSet.add(col.name);
-        if (col.sql_type === "DATE" || col.sql_type === "TIMESTAMP" || col.sql_type === "TIME") {
+        if (
+          col.sql_type === "DATE" ||
+          col.sql_type === "TIMESTAMP" ||
+          col.sql_type === "TIME"
+        ) {
           dtMap.set(col.name, col.sql_type);
         }
       }
@@ -46,16 +59,23 @@ function loadCatalogMeta() {
       cachedDateTypes.set(tname, dtMap);
     }
   }
-  return { order: cachedOrder, booleans: cachedBooleans, dateTypes: cachedDateTypes };
+  return {
+    order: cachedOrder,
+    booleans: cachedBooleans,
+    dateTypes: cachedDateTypes,
+  };
 }
 
 export function isMysqlEnabled(): boolean {
   return process.env.DB_DRIVER === "mysql" || Boolean(process.env.MYSQL_HOST);
 }
 
-function getPool(): Pool {
+export function getPool(): Pool {
   if (!pool) {
     pool = mysql.createPool({
+      serverPublicKey: process.env.MYSQL_SERVER_PUBLIC_KEY
+        ? fs.readFileSync(process.env.MYSQL_SERVER_PUBLIC_KEY, "utf8")
+        : undefined,
       host: process.env.MYSQL_HOST || "127.0.0.1",
       port: Number(process.env.MYSQL_PORT || 3306),
       user: process.env.MYSQL_USER || "pxmart",
@@ -71,9 +91,11 @@ function getPool(): Pool {
   return pool;
 }
 
-export async function readAllFromMysql(): Promise<ErpDatabase> {
+export async function readAllFromMysql(
+  connection?: mysql.PoolConnection,
+): Promise<ErpDatabase> {
   const { order, booleans } = loadCatalogMeta();
-  const dbPool = getPool();
+  const dbPool = connection ?? getPool();
   const result = {} as Record<string, unknown[]>;
 
   for (const tname of order) {
@@ -92,39 +114,37 @@ export async function readAllFromMysql(): Promise<ErpDatabase> {
   return result as unknown as ErpDatabase;
 }
 
-export async function writeAllToMysql(data: ErpDatabase): Promise<void> {
-  const { order } = loadCatalogMeta();
-  const dbPool = getPool();
-  const conn = await dbPool.getConnection();
-
+export async function writeChanges(data: ErpDatabase, prior: ErpDatabase) {
+  const conn = await getPool().getConnection();
   try {
     await conn.beginTransaction();
-    await conn.query("SET FOREIGN_KEY_CHECKS = 0;");
-
-    for (const tname of [...order].reverse()) {
-      await conn.query(`DELETE FROM \`${tname}\``);
-    }
-
-    for (const tname of order) {
-      const rows = (data[tname] ?? []) as unknown as Record<string, unknown>[];
-      if (rows.length === 0) continue;
-      const cols = Object.keys(rows[0]);
-      const colList = cols.map((c) => `\`${c}\``).join(", ");
-      const placeholders = cols.map(() => "?").join(", ");
-      const sql = `INSERT INTO \`${tname}\` (${colList}) VALUES (${placeholders})`;
-      for (const row of rows) {
-        const params = cols.map((c) => (row[c] === undefined ? null : row[c])) as Array<
-          string | number | boolean | null
-        >;
-        await conn.execute(sql, params);
+    for (const table of loadCatalogMeta().order) {
+      const rows = new Map<string, any>(
+        prior[table].map((r) => [r.id, r] as [string, any]),
+      );
+      for (const row of data[table] as any[]) {
+        const before = rows.get(row.id);
+        if (JSON.stringify(before) === JSON.stringify(row)) continue;
+        if (!Object.keys(row).every((k) => /^[a-z_]+$/.test(k)))
+          throw Error("欄位格式錯誤");
+        if (!before) {
+          await conn.query("INSERT INTO ?? SET ?", [table, row]);
+          continue;
+        }
+        const [result] = await conn.query<mysql.ResultSetHeader>(
+          "UPDATE ?? SET ? WHERE " +
+            Object.keys(before)
+              .map(() => "?? <=> ?")
+              .join(" AND "),
+          [table, row, ...Object.entries(before).flat()],
+        );
+        if (result.affectedRows !== 1) throw Error("資料已變更，請重新整理");
       }
     }
-
-    await conn.query("SET FOREIGN_KEY_CHECKS = 1;");
     await conn.commit();
-  } catch (err) {
+  } catch (e) {
     await conn.rollback();
-    throw err;
+    throw e;
   } finally {
     conn.release();
   }

@@ -1,4 +1,4 @@
-"use client";
+"use client";import {useUser} from "@/components/Session"
 
 import { useEffect, useMemo, useState } from "react";
 import { useErpData } from "@/hooks/useErpData";
@@ -10,13 +10,13 @@ import { StatusBadge } from "@/components/ui/StatusBadge";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 
 export function PayablesAndExpensesWorkspace() {
-  const { snapshot, busy, notice, clearNotice, mutate } = useErpData();
+  const u=useUser();const { snapshot, busy, notice, clearNotice, mutate } = useErpData();
 
-  const payables = snapshot?.tables.accounts_payable ?? [];
-  const apPayments = snapshot?.tables.accounts_payable_payments ?? [];
-  const suppliers = snapshot?.tables.suppliers ?? [];
-  const expenses = snapshot?.tables.expense_records ?? [];
-  const employees = snapshot?.tables.employees ?? [];
+  const payables = useMemo(()=>snapshot?.tables.accounts_payable??[],[snapshot]);
+  const apPayments = useMemo(()=>snapshot?.tables.accounts_payable_payments??[],[snapshot]);
+  const suppliers = useMemo(()=>snapshot?.tables.suppliers??[],[snapshot]);
+  const expenses = useMemo(()=>snapshot?.tables.expense_records??[],[snapshot]);
+  const employees = useMemo(()=>snapshot?.tables.employees??[],[snapshot]);
 
   const unpaidOptions = payables.filter((ap) => ap.payable_status !== "PAID" && ap.payable_status !== "VOID");
   const [selectedApId, setSelectedApId] = useState("");
@@ -47,7 +47,7 @@ export function PayablesAndExpensesWorkspace() {
   const [newApDueDate, setNewApDueDate] = useState("2027-01-15");
 
   // Expense form & filters
-  const [expStoreId, setExpStoreId] = useState("STORE-TPE-001");
+  const [expStoreId, setExpStoreId] = useState(u.store);
   const [expCategory, setExpCategory] = useState("冷鏈設備維護費");
   const [expDesc, setExpDesc] = useState("乳品開放櫃冷媒壓力檢測");
   const [expAmount, setExpAmount] = useState(2400);
@@ -287,7 +287,7 @@ export function PayablesAndExpensesWorkspace() {
                 action: "create_expense",
                 payload: {
                   store_id: expStoreId || null,
-                  submitted_by: "EMP-001",
+                  submitted_by: u.emp,
                   expense_date: todayDate(),
                   expense_category: expCategory,
                   description: expDesc,
@@ -302,8 +302,7 @@ export function PayablesAndExpensesWorkspace() {
             <div className="text-xs font-bold text-slate-800">新增營業費用報銷申請</div>
             <div className="grid gap-2.5 sm:grid-cols-2">
               <select value={expStoreId} onChange={(e) => setExpStoreId(e.target.value)} className="px-input">
-                <option value="STORE-TPE-001">{getStoreLabel("STORE-TPE-001")}</option>
-                <option value="STORE-TPE-002">{getStoreLabel("STORE-TPE-002")}</option>
+                <option value={u.store}>{getStoreLabel(u.store)}</option>
                 <option value="">全聯總公司</option>
               </select>
               <input
@@ -528,7 +527,7 @@ export function PayablesAndExpensesWorkspace() {
             action: "pay_ap",
             payload: {
               payable_id: activeAp.id,
-              paid_by: "EMP-004",
+              paid_by: u.emp,
               payment_date: todayDate(),
               payment_method: apMethod,
               paid_amount: Number(payAmount),
@@ -579,7 +578,7 @@ export function PayablesAndExpensesWorkspace() {
           setExpenseActionTarget(null);
           void mutate("/api/finance", {
             action: "transition_expense",
-            payload: { id: target.id, next_status: target.nextStatus, actor_id: "EMP-004" },
+            payload: { id: target.id, next_status: target.nextStatus, actor_id: u.emp },
           });
         }}
       />

@@ -1,4 +1,4 @@
-"use client";
+"use client";import {useUser} from "@/components/Session"
 
 import Image from "next/image";
 import { useMemo, useState } from "react";
@@ -11,24 +11,24 @@ import { StatusBadge } from "@/components/ui/StatusBadge";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 
 export function ClosingsAndPaymentsWorkspace() {
-  const { snapshot, busy, notice, clearNotice, mutate } = useErpData();
+  const u=useUser();const { snapshot, busy, notice, clearNotice, mutate } = useErpData();
 
-  const closings = snapshot?.tables.store_daily_closings ?? [];
-  const salesPayments = snapshot?.tables.sales_payments ?? [];
-  const orders = snapshot?.tables.sales_orders ?? [];
-  const orderItems = snapshot?.tables.sales_order_items ?? [];
-  const products = snapshot?.tables.products ?? [];
-  const employees = snapshot?.tables.employees ?? [];
+  const closings = useMemo(()=>snapshot?.tables.store_daily_closings??[],[snapshot]);
+  const salesPayments = useMemo(()=>snapshot?.tables.sales_payments??[],[snapshot]);
+  const orders = useMemo(()=>snapshot?.tables.sales_orders??[],[snapshot]);
+  const orderItems = useMemo(()=>snapshot?.tables.sales_order_items??[],[snapshot]);
+  const products = useMemo(()=>snapshot?.tables.products??[],[snapshot]);
+  const employees = useMemo(()=>snapshot?.tables.employees??[],[snapshot]);
 
-  const [storeId, setStoreId] = useState("STORE-TPE-001");
+  const [storeId, setStoreId] = useState(u.store);
   const [businessDate, setBusinessDate] = useState(todayDate());
-  const [openingCash, setOpeningCash] = useState(10000);
-  const [systemCash, setSystemCash] = useState(11250);
-  const [countedCash, setCountedCash] = useState(11250);
-  const [systemCard, setSystemCard] = useState(270);
-  const [actualCard, setActualCard] = useState(270);
-  const [systemEpay, setSystemEpay] = useState(128.2);
-  const [actualEpay, setActualEpay] = useState(128.2);
+  const [openingCash, setOpeningCash] = useState(0);
+  const [systemCash, setSystemCash] = useState(0);
+  const [countedCash, setCountedCash] = useState(0);
+  const [systemCard, setSystemCard] = useState(0);
+  const [actualCard, setActualCard] = useState(0);
+  const [systemEpay, setSystemEpay] = useState(0);
+  const [actualEpay, setActualEpay] = useState(0);
 
   const [methodFilter, setMethodFilter] = useState<string>("ALL");
   const [paymentQuery, setPaymentQuery] = useState("");
@@ -49,7 +49,7 @@ export function ClosingsAndPaymentsWorkspace() {
     let cardSum = 0;
     let epaySum = 0;
     for (const sp of salesPayments) {
-      if (!storeOrderIds.has(sp.order_id)) continue;
+      if (sp.payment_status!=="SUCCESS"||!sp.paid_at.startsWith(businessDate)||!storeOrderIds.has(sp.order_id)) continue;
       const sign = sp.transaction_type === "REFUND" ? -1 : 1;
       if (sp.payment_method === "CASH") cashSum += sign * sp.amount;
       else if (sp.payment_method === "CREDIT_CARD") cardSum += sign * sp.amount;
@@ -158,8 +158,7 @@ export function ClosingsAndPaymentsWorkspace() {
               <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-700">門市</label>
                 <select value={storeId} onChange={(e) => setStoreId(e.target.value)} className="px-input">
-                  <option value="STORE-TPE-001">{getStoreLabel("STORE-TPE-001")}</option>
-                  <option value="STORE-TPE-002">{getStoreLabel("STORE-TPE-002")}</option>
+                  <option value={u.store}>{getStoreLabel(u.store)}</option>
                 </select>
               </div>
               <div>
@@ -277,7 +276,7 @@ export function ClosingsAndPaymentsWorkspace() {
             >
               <span className="tabular-nums">現金短溢額：{formatNtd(cashDiff)}</span>
               <span className="text-xs">
-                {hasVariance ? "存在對帳差異，送出後將轉入主管覆核" : "帳實相符，送出後將自動關帳並立傳票"}
+                {hasVariance ? "存在對帳差異，送出後將轉入主管覆核" : "帳實相符，送出後將自動關帳"}
               </span>
             </div>
 
@@ -481,7 +480,7 @@ export function ClosingsAndPaymentsWorkspace() {
         description={
           hasVariance
             ? "目前清點金額與系統金額存在差異，送出後將進入主管待覆核清單。"
-            : "核對金額與系統一致，送出後將自動完成日結並產生總帳傳票。"
+            : "核對金額與系統一致，送出後將自動完成日結，銷售收款已逐筆入帳。"
         }
         details={[
           { label: "門市", value: getStoreLabel(storeId) },
@@ -507,7 +506,7 @@ export function ClosingsAndPaymentsWorkspace() {
               actual_card_amount: Number(actualCard),
               system_e_payment_amount: Number(systemEpay),
               actual_e_payment_amount: Number(actualEpay),
-              closed_by: "EMP-003",
+              closed_by: u.emp,
             },
           });
         }}
@@ -517,7 +516,7 @@ export function ClosingsAndPaymentsWorkspace() {
       <ConfirmDialog
         open={Boolean(reviewTarget)}
         title="確認覆核門市日結並入帳"
-        description="覆核確認後，該筆門市日結單將正式結帳並拋轉總帳傳票，完成後無法任意退回。"
+        description="覆核確認後，該筆門市日結單將正式結帳，完成後無法任意退回。"
         details={
           reviewTarget
             ? [
@@ -538,7 +537,7 @@ export function ClosingsAndPaymentsWorkspace() {
           void mutate("/api/finance", {
             action: "review_closing",
             id,
-            reviewer_id: "EMP-001",
+            reviewer_id: u.emp,
           });
         }}
       />

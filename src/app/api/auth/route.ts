@@ -1,0 +1,8 @@
+import { secure } from "@/lib/auth";
+export const dynamic = "force-dynamic";
+export function GET(req: Request) {
+  return secure(req);
+}
+export function POST(req: Request) {
+  return secure(req);
+}

@@ -237,7 +237,11 @@ export async function createStoreDailyClosing(input: {
   closed_by: string;
 }): Promise<StoreDailyClosing> {
   const db = await readDb();
-  const cashDifference = roundMoney(input.counted_cash_amount - input.system_cash_amount);
+  if(db.store_daily_closings.some(x=>x.business_date===input.business_date&&x.store_id===input.store_id))throw Error("此門市當日已有日結紀錄")
+ const payments=db.sales_payments.filter(x=>x.payment_status==="SUCCESS"&&x.paid_at.startsWith(input.business_date)&&db.sales_orders.some(o=>o.store_id===input.store_id&&o.id===x.order_id))
+ const sum=(methods:string[])=>roundMoney(payments.filter(x=>methods.includes(x.payment_method)).reduce((n,x)=>n+(x.transaction_type==="REFUND"?-x.amount:x.amount),0))
+ if(![input.opening_cash_amount,input.counted_cash_amount,input.actual_card_amount,input.actual_e_payment_amount].every(n=>Number.isFinite(n)&&n>=0)||roundMoney(input.opening_cash_amount+sum(["CASH"]))!==input.system_cash_amount||sum(["CREDIT_CARD"])!==input.system_card_amount||sum(["PX_PAY","E_PAYMENT"])!==input.system_e_payment_amount)throw Error("請確認實收金額並重新帶入當日系統收款")
+ const cashDifference = roundMoney(input.counted_cash_amount - input.system_cash_amount);
   const hasVariance =
     cashDifference !== 0 ||
     roundMoney(input.actual_card_amount - input.system_card_amount) !== 0 ||
@@ -257,39 +261,13 @@ export async function createStoreDailyClosing(input: {
     actual_e_payment_amount: roundMoney(input.actual_e_payment_amount),
     closing_status: hasVariance ? "PENDING_REVIEW" : "CLOSED",
     closed_by: input.closed_by,
-    reviewed_by: hasVariance ? null : "EMP-004",
+    reviewed_by: null,
     closed_at: hasVariance ? null : nowTimestamp(),
   };
 
   db.store_daily_closings.unshift(closing);
 
-  if (!hasVariance) {
-    const netCashSales = roundMoney(Math.max(0, closing.system_cash_amount - closing.opening_cash_amount));
-    const cardAndEpay = roundMoney(closing.system_card_amount + closing.system_e_payment_amount);
-    const totalSales = roundMoney(netCashSales + cardAndEpay);
-    if (totalSales > 0) {
-      const lines: Array<{ account_id: string; debit_amount: number; credit_amount: number; line_description: string }> = [];
-      if (netCashSales > 0) {
-        lines.push({ account_id: "COA-1101", debit_amount: netCashSales, credit_amount: 0, line_description: "門市日結現金淨收" });
-      }
-      if (cardAndEpay > 0) {
-        lines.push({ account_id: "COA-1131", debit_amount: cardAndEpay, credit_amount: 0, line_description: "門市日結刷卡與電子支付" });
-      }
-      lines.push({ account_id: "COA-4101", debit_amount: 0, credit_amount: totalSales, line_description: "門市日結銷貨收入" });
-      insertBalancedJournalEntryInDb(db, {
-        voucher_date: closing.business_date,
-        accounting_period_id: getDefaultOpenPeriodId(db),
-        store_id: closing.store_id,
-        source_type: "DAILY_CLOSING",
-        source_id: closing.id,
-        description: `${closing.store_id} (${closing.business_date}) 門市日結過帳`,
-        created_by: "EMP-004",
-        posting_status: "POSTED",
-        lines,
-      });
-    }
-  }
-
+  // Individual sales payments have already posted revenue. Closing only reconciles them.
   await writeDb(db);
   return closing;
 }
@@ -304,37 +282,6 @@ export async function reviewStoreDailyClosing(id: string, reviewerId: string): P
   closing.reviewed_by = reviewerId;
   closing.closed_at = nowTimestamp();
 
-  const netCash = roundMoney(Math.max(0, closing.counted_cash_amount - closing.opening_cash_amount));
-  const cardAndEpay = roundMoney(closing.actual_card_amount + closing.actual_e_payment_amount);
-  const totalActual = roundMoney(netCash + cardAndEpay);
-
-  if (totalActual > 0) {
-    const lines: Array<{ account_id: string; debit_amount: number; credit_amount: number; line_description: string }> = [];
-    if (netCash > 0) {
-      lines.push({ account_id: "COA-1101", debit_amount: netCash, credit_amount: 0, line_description: "日結覆核實收現金" });
-    }
-    if (cardAndEpay > 0) {
-      lines.push({ account_id: "COA-1131", debit_amount: cardAndEpay, credit_amount: 0, line_description: "日結覆核刷卡與電支" });
-    }
-    lines.push({
-      account_id: "COA-4101",
-      debit_amount: 0,
-      credit_amount: totalActual,
-      line_description: `日結覆核銷貨淨額 (現金短溢 ${closing.cash_difference})`,
-    });
-    insertBalancedJournalEntryInDb(db, {
-      voucher_date: closing.business_date,
-      accounting_period_id: getDefaultOpenPeriodId(db),
-      store_id: closing.store_id,
-      source_type: "DAILY_CLOSING",
-      source_id: closing.id,
-      description: `${closing.store_id} (${closing.business_date}) 日結覆核自動入帳`,
-      created_by: reviewerId,
-      posting_status: "POSTED",
-      lines,
-    });
-  }
-
   await writeDb(db);
   return closing;
 }
@@ -342,7 +289,7 @@ export async function reviewStoreDailyClosing(id: string, reviewerId: string): P
 export function recordSalesPaymentInDb(
   db: ErpDatabase,
   input: {
-    order_id: string;
+    created_by:string; order_id: string;
     store_id: string;
     payment_method: SalesPaymentPaymentMethod;
     transaction_type: SalesPaymentTransactionType;
@@ -372,7 +319,7 @@ export function recordSalesPaymentInDb(
     source_type: "SALES",
     source_id: input.order_id,
     description: `${input.order_id} (${input.payment_method}) ${isRefund ? "退款" : "銷售收款"}入帳`,
-    created_by: "EMP-004",
+    created_by: input.created_by,
     posting_status: "POSTED",
     lines: isRefund
       ? [
@@ -388,7 +335,7 @@ export function recordSalesPaymentInDb(
 }
 
 export async function createSalesPayment(input: {
-  order_id: string;
+  created_by:string; order_id: string;
   payment_method: SalesPaymentPaymentMethod;
   transaction_type: SalesPaymentTransactionType;
   amount: number;
@@ -397,6 +344,8 @@ export async function createSalesPayment(input: {
   const db = await readDb();
   const order = db.sales_orders.find((o) => o.id === input.order_id);
   if (!order) throw new Error(`找不到銷售訂單 ${input.order_id}`);
+  const paid=db.sales_payments.filter(x=>x.order_id===order.id&&x.payment_status==="SUCCESS").reduce((n,x)=>n+(x.transaction_type==="REFUND"?-x.amount:x.amount),0)
+  if(!Number.isFinite(input.amount)||!["PAYMENT","REFUND"].includes(input.transaction_type)||input.amount>roundMoney(input.transaction_type==="PAYMENT"?order.final_amount-paid:paid))throw Error("金額超過可收款或退款餘額")
   if (input.amount <= 0) throw new Error("收款金額必須大於 0");
   const payment = recordSalesPaymentInDb(db, { ...input, store_id: order.store_id });
   await writeDb(db);
@@ -406,7 +355,7 @@ export async function createSalesPayment(input: {
 export function createAccountsPayableInDb(
   db: ErpDatabase,
   input: {
-    supplier_id: string;
+    created_by:string; supplier_id: string;
     purchase_order_id: string | null;
     store_id?: string | null;
     invoice_number: string;
@@ -431,11 +380,11 @@ export function createAccountsPayableInDb(
   insertBalancedJournalEntryInDb(db, {
     voucher_date: input.invoice_date,
     accounting_period_id: getDefaultOpenPeriodId(db),
-    store_id: input.store_id ?? "STORE-TPE-001",
+    store_id: input.store_id ?? "STORE-HQ-000",
     source_type: "PURCHASE",
     source_id: ap.id,
     description: `採購驗收應付帳款立帳 (${input.invoice_number})`,
-    created_by: "EMP-004",
+    created_by: input.created_by,
     posting_status: "POSTED",
     lines: [
       { account_id: "COA-1140", debit_amount: ap.invoice_amount, credit_amount: 0, line_description: "進貨驗收存貨入帳" },
@@ -446,7 +395,7 @@ export function createAccountsPayableInDb(
 }
 
 export async function createAccountsPayable(input: {
-  supplier_id: string;
+  created_by:string; supplier_id: string;
   purchase_order_id: string | null;
   invoice_number: string;
   invoice_date: string;
@@ -477,7 +426,7 @@ export async function recordAccountsPayablePayment(input: {
   if (payable.payable_status === "PAID" || payable.payable_status === "VOID") {
     throw new Error(`應付帳款狀態為 ${payable.payable_status}，不可重複付款`);
   }
-  if (input.paid_amount <= 0) throw new Error("付款金額必須大於 0");
+  if (!Number.isFinite(input.paid_amount)||input.paid_amount <= 0) throw new Error("付款金額必須大於 0");
 
   const alreadyPaid = roundMoney(
     db.accounts_payable_payments
@@ -506,7 +455,7 @@ export async function recordAccountsPayablePayment(input: {
   insertBalancedJournalEntryInDb(db, {
     voucher_date: input.payment_date,
     accounting_period_id: getDefaultOpenPeriodId(db),
-    store_id: null,
+    store_id:db.purchase_orders.find(x=>x.id===payable.purchase_order_id)?.store_id??"STORE-HQ-000",
     source_type: "PURCHASE",
     source_id: payable.id,
     description: `沖銷應付帳款 ${payable.invoice_number} (${input.payment_method})`,

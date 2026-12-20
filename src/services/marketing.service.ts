@@ -35,7 +35,7 @@ export async function createPromotion(input: {
   end_date: string;
 }): Promise<Promotion> {
   const db = await readDb();
-  const promo: Promotion = {
+  if(input.start_date>input.end_date||!input.name.trim()||!Number.isFinite(input.discount_value)||input.discount_value<=0||input.promo_type==="DISCOUNT_RATE"&&input.discount_value>1)throw Error("請檢查促銷期間及折扣");const promo: Promotion = {
     id: makeId("PROMO"),
     name: input.name,
     promo_type: input.promo_type,
@@ -97,7 +97,7 @@ export async function applyXsgNearExpiryTags(input: {
   const merged = new Set(parseTaggedBatches(promo.target_condition));
   for (const bid of input.batch_ids) merged.add(bid);
   promo.target_condition = `${prefix};BATCHES:${Array.from(merged).join(",")}`;
-  promo.is_active = true;
+  promo.start_date=todayDate()+" 00:00:00";promo.end_date=todayDate()+" 23:59:59";promo.is_active = true;
 
   const otherPromo = db.promotions.find((p) => p.id === otherId);
   if (otherPromo) {
@@ -211,7 +211,7 @@ export async function requestFefoReplenishment(input: {
   return created;
 }
 
-export async function checkoutSalesOrder(input: {
+export async function checkoutSalesOrder(input: {employee_id:string;
   store_id: string;
   channel: SalesOrderChannel;
   member_id: string | null;
@@ -224,6 +224,7 @@ export async function checkoutSalesOrder(input: {
   }>;
 }): Promise<{ order: SalesOrder; items: SalesOrderItem[] }> {
   const db = await readDb();
+  if(!["CASH","CREDIT_CARD","PX_PAY","E_PAYMENT"].includes(input.payment_method)||!["POS_STORE","PX_GO_DELIVERY"].includes(input.channel))throw Error("請選擇付款方式及通路")
   if (input.items.length === 0) throw new Error("結帳購物車不可為空");
 
   const orderId = makeId("ORD");
@@ -235,12 +236,12 @@ export async function checkoutSalesOrder(input: {
 
   for (let i = 0; i < input.items.length; i++) {
     const reqItem = input.items[i];
-    if (reqItem.quantity <= 0) throw new Error("購買數量必須大於 0");
+    if (!Number.isSafeInteger(reqItem.quantity)||reqItem.quantity <= 0) throw new Error("購買數量必須大於 0");
 
     const inv = db.inventory.find(
       (x) => x.id === reqItem.inventory_id && x.store_id === input.store_id
     );
-    if (!inv) throw new Error(`找不到門市庫存 ${reqItem.inventory_id}`);
+    if (!inv||inv.storage_location!=="SALES_FLOOR") throw new Error(`找不到門市庫存 ${reqItem.inventory_id}`);
     if (inv.quantity < reqItem.quantity) {
       throw new Error(
         `庫存不足：目前僅剩 ${inv.quantity}，不可超賣（禁止負庫存）`
@@ -257,7 +258,7 @@ export async function checkoutSalesOrder(input: {
     }
 
     const product = db.products.find((p) => p.id === batch.product_id);
-    if (!product) throw new Error(`找不到商品 ${batch.product_id}`);
+    if (!product?.is_active) throw new Error(`找不到商品 ${batch.product_id}`);
 
     const lineOrig = roundMoney(product.selling_price * reqItem.quantity);
     let lineDiscount = 0;
@@ -265,10 +266,10 @@ export async function checkoutSalesOrder(input: {
 
     if (appliedPromoId) {
       const promo = db.promotions.find(
-        (p) => p.id === appliedPromoId && p.is_active
+        (p) => p.id === appliedPromoId && p.is_active && p.start_date<=nowTimestamp() && p.end_date>=nowTimestamp()
       );
       if (promo) {
-        const cond = promo.target_condition ?? "";
+        const cond = promo.target_condition ?? "";const target=cond.match(/PRODUCT:([^;]+)/)?.[1];if(target&&target!==product.id||cond.includes("BATCHES:")&&!cond.split("BATCHES:")[1].split(",").includes(batch.id))throw Error("促銷不適用此商品");
         if (promo.promo_type === "BOGO" && reqItem.quantity >= 2) {
           lineDiscount = roundMoney(
             Math.floor(reqItem.quantity / 2) * product.selling_price
@@ -283,7 +284,7 @@ export async function checkoutSalesOrder(input: {
               product.selling_price *
               (1 - promo.discount_value)
           );
-        } else if (promo.promo_type === "DISCOUNT_RATE") {
+        } else if (promo.promo_type === "DISCOUNT_RATE"&&!cond.includes("SECOND_ITEM_50_OFF")) {
           const discUnit = roundMoney(
             product.selling_price * promo.discount_value
           );
@@ -327,7 +328,7 @@ export async function checkoutSalesOrder(input: {
   let pointsMultiplier = 1;
   if (input.member_id && finalAmount >= 100) {
     const ptsPromos = db.promotions
-      .filter((p) => p.is_active && p.promo_type === "POINTS_MULTIPLIER")
+      .filter((p) => p.is_active && p.start_date<=nowTimestamp()&&p.end_date>=nowTimestamp()&&p.promo_type === "POINTS_MULTIPLIER")
       .filter((p) => {
         const match = (p.target_condition ?? "").match(/MIN_SPEND:(\d+)/);
         const minSpend = match ? Number(match[1]) : 0;
@@ -358,7 +359,7 @@ export async function checkoutSalesOrder(input: {
 
   // TODO [Cross-Module -> Finance]: 建立 sales_payments 與 SALES 傳票
   // TODO [Cross-Module -> HR]: 非同步推送門市時段單量 (store_id, created_at) 供 work_schedules 尖峰排班參考
-  recordSalesPaymentInDb(db, {
+  recordSalesPaymentInDb(db, {created_by:input.employee_id,
     order_id: order.id,
     store_id: order.store_id,
     payment_method: input.payment_method,
@@ -370,14 +371,14 @@ export async function checkoutSalesOrder(input: {
   return { order, items: orderItems };
 }
 
-export async function createScrapRecord(input: {
+export async function createScrapRecord(input: {employee_id:string;
   store_id: string;
   inventory_id: string;
   scrap_qty: number;
   reason: string;
 }): Promise<ScrapRecord> {
   const db = await readDb();
-  if (input.scrap_qty <= 0) throw new Error("報廢數量必須大於 0");
+  if (!Number.isSafeInteger(input.scrap_qty)||input.scrap_qty <= 0) throw new Error("報廢數量必須大於 0");
 
   const inv = db.inventory.find(
     (x) => x.id === input.inventory_id && x.store_id === input.store_id
@@ -415,7 +416,7 @@ export async function createScrapRecord(input: {
     source_type: "SCRAP",
     source_id: scrap.id,
     description: `商品報廢損失 (${scrap.reason})`,
-    created_by: "EMP-002",
+    created_by: input.employee_id,
     posting_status: "POSTED",
     lines: [
       {

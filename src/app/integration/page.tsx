@@ -76,21 +76,14 @@ export default function IntegrationPage() {
       <NoticeBanner notice={notice} onClose={clearNotice} />
 
       <PageHeader
-        title="跨部門作業流程與系統設定"
+        title="跨部門作業流程"
         description="檢視銷售行銷、生產庫存、人力資源與財務管理四大部門之間的資料串接與總帳拋轉流程。"
         actions={
           <>
             <Link href="/finance/ledger" className="px-btn px-btn-navy">
               檢視已過帳傳票（{snapshot?.kpis.posted_vouchers_count ?? 0} 張）
             </Link>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => setConfirmResetOpen(true)}
-              className="px-btn px-btn-danger"
-            >
-              恢復預設營運資料
-            </button>
+
           </>
         }
       />
@@ -176,19 +169,7 @@ export default function IntegrationPage() {
         </div>
       </section>
 
-      <ConfirmDialog
-        open={confirmResetOpen}
-        title="確認恢復預設營運資料"
-        description="此操作將清空目前所有已新增或修改的訂單、庫存、排班、日結與傳票紀錄，並重置為系統初始預設資料，執行後無法復原。"
-        variant="danger"
-        confirmLabel="確認重置資料"
-        busy={busy}
-        onCancel={() => setConfirmResetOpen(false)}
-        onConfirm={() => {
-          setConfirmResetOpen(false);
-          void mutate("/api/erp", { action: "reset" });
-        }}
-      />
+
     </div>
   );
 }

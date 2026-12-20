@@ -1,4 +1,4 @@
-"use client";
+"use client";import {useUser} from "@/components/Session"
 
 import { useMemo, useState } from "react";
 import { useErpData } from "@/hooks/useErpData";
@@ -10,11 +10,11 @@ import { StatusBadge } from "@/components/ui/StatusBadge";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 
 export function PayrollWorkspace() {
-  const { snapshot, busy, notice, clearNotice, mutate } = useErpData();
+  const u=useUser();const { snapshot, busy, notice, clearNotice, mutate } = useErpData();
 
-  const salaries = snapshot?.tables.salary_records ?? [];
-  const payrollPayments = snapshot?.tables.payroll_payments ?? [];
-  const employees = snapshot?.tables.employees ?? [];
+  const salaries = useMemo(()=>snapshot?.tables.salary_records??[],[snapshot]);
+  const payrollPayments = useMemo(()=>snapshot?.tables.payroll_payments??[],[snapshot]);
+  const employees = useMemo(()=>snapshot?.tables.employees??[],[snapshot]);
 
   const [method, setMethod] = useState<"BANK_TRANSFER" | "CASH">("BANK_TRANSFER");
   const [query, setQuery] = useState("");
@@ -185,7 +185,7 @@ export function PayrollWorkspace() {
             payload: {
               salary_record_id: id,
               payment_method: method,
-              actor_id: "EMP-004",
+              actor_id: u.emp,
             },
           });
         }}
